@@ -347,3 +347,85 @@ class TestModernWebGuidance:
 
         nav_js = anon_client.get("/static/nav.js").get_data(as_text=True)
         assert 'setAttribute("aria-current", "page")' in nav_js
+
+    @patch("ph_stocks_advisor.data.services.price.fetch_stock_price", return_value=None)
+    @patch("ph_stocks_advisor.web.app.trading_calendar.is_market_open", return_value=False)
+    @patch("ph_stocks_advisor.web.app.get_repository")
+    def test_security_headers_script_priority_and_forms(self, mock_repo, _mock_open, _mock_price, anon_client):
+        record = ReportRecord(
+            id=1,
+            symbol="BDO",
+            verdict="BUY",
+            summary="Good bank.",
+            price_section="Price ok.",
+            dividend_section="Dividend ok.",
+            movement_section="Movement ok.",
+            valuation_section="Valuation ok.",
+            controversy_section="No risks.",
+            created_at=datetime.now(tz=UTC),
+            score=75,
+        )
+        repo = MagicMock()
+        repo.list_recent_symbols.return_value = []
+        repo.list_user_symbols.return_value = [record]
+        repo.get_latest_by_symbol.return_value = record
+        repo.list_by_symbol.return_value = [record]
+        repo.get_holding.return_value = None
+        repo.get_portfolio_report.return_value = None
+        mock_repo.return_value = repo
+
+        index_resp = anon_client.get("/")
+        assert index_resp.status_code == 200
+        csp = index_resp.headers.get("Content-Security-Policy", "")
+        assert "object-src 'none'" in csp
+        assert "base-uri 'none'" in csp
+        assert "form-action 'self'" in csp
+        assert index_resp.headers.get("Permissions-Policy") == "camera=(), geolocation=(), microphone=()"
+        assert index_resp.headers.get("Cross-Origin-Opener-Policy") == "same-origin-allow-popups"
+        assert index_resp.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+
+        index_html = index_resp.get_data(as_text=True)
+        assert '<link rel="expect" href="#main-content" blocking="render">' in index_html
+        assert "<search>" in index_html
+        assert 'autocorrect="off"' in index_html
+        assert 'id="marquee-pause-btn"' in index_html
+        assert 'aria-pressed' not in index_html
+        assert 'app.js?v=' in index_html
+        assert re.search(r'<script src="[^"]*app\.js[^"]*" defer>', index_html)
+
+        with anon_client.session_transaction() as sess:
+            sess["user"] = {
+                "name": "Test Elevated",
+                "email": "elevated@test.com",
+                "oid": "test-elevated-oid",
+                "provider": "local",
+                "user_type": 1,
+            }
+
+        report_resp = anon_client.get("/report/BDO")
+        assert report_resp.status_code == 200
+        report_html = report_resp.get_data(as_text=True)
+        assert 'data-portfolio-cooldown="' in report_html
+        assert 'data-portfolio-inflight-task-id="' in report_html
+        assert "window.__portfolio" not in report_html
+        assert re.search(r'<script src="[^"]*report-viz\.js[^"]*" defer fetchpriority="low">', report_html)
+        assert re.search(r'<script src="[^"]*portfolio\.js[^"]*" defer fetchpriority="low">', report_html)
+        assert 'inputmode="numeric" enterkeyhint="next"' in report_html
+        assert 'inputmode="decimal" enterkeyhint="done"' in report_html
+        for svg_tag in re.findall(r"<svg\b[^>]*>", index_html + report_html):
+            assert 'aria-hidden="true"' in svg_tag
+
+        css = anon_client.get("/static/style.css").get_data(as_text=True)
+        assert "@media (prefers-reduced-motion: reduce)" in css
+        assert "navigation: none;" in css
+        assert ".stock-chips-wrapper:is(:hover, :focus-within, [data-paused]) .stock-chips-row" in css
+        assert "light-dark(#64748b, #94a3b8)" in css
+        assert "@media (prefers-contrast: more)" in css
+        assert "scrollbar-width: none" not in css
+        assert "scroll-snap-type: x proximity;" in css
+        assert "scroll-snap-align: start;" in css
+        assert "@media (forced-colors: active)" in css
+        assert "overflow-wrap: break-word;" in css
+
+        app_js = anon_client.get("/static/app.js").get_data(as_text=True)
+        assert "fullMsg.slice(" not in app_js

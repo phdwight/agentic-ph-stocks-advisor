@@ -35,7 +35,8 @@ document.addEventListener("DOMContentLoaded", () => {
   /*  Resume polling for an in-flight portfolio analysis              */
   /* ================================================================ */
 
-  const inflightTaskId = window.__portfolioInflightTaskId || null;
+  const inflightTaskId =
+    portfolioSection?.dataset.portfolioInflightTaskId || window.__portfolioInflightTaskId || null;
   if (inflightTaskId) {
     // The server detected a portfolio analysis still running — poll it
     // so the spinner is replaced with the result once it finishes.

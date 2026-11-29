@@ -26,6 +26,7 @@ import msal
 import requests as http_requests
 from flask import (
     Blueprint,
+    make_response,
     redirect,
     render_template,
     request,
@@ -426,14 +427,16 @@ def logout():
     session.clear()
 
     if not settings.auth_enabled:
-        return redirect(url_for("index"))
-
-    # If the user signed in via Microsoft, redirect to Entra's logout.
-    if provider == "microsoft" and settings.entra_enabled:
-        logout_url = (
+        target_url = url_for("index")
+    elif provider == "microsoft" and settings.entra_enabled:
+        # If the user signed in via Microsoft, redirect to Entra's logout.
+        target_url = (
             f"{settings.entra_authority}/oauth2/v2.0/logout?post_logout_redirect_uri={request.url_root.rstrip('/')}"
         )
-        return redirect(logout_url)
+    else:
+        # Otherwise (Google or unknown), just redirect to the login page.
+        target_url = url_for("auth.login")
 
-    # Otherwise (Google or unknown), just redirect to the login page.
-    return redirect(url_for("auth.login"))
+    resp = make_response(redirect(target_url))
+    resp.headers["Clear-Site-Data"] = '"cookies", "storage", "cache"'
+    return resp

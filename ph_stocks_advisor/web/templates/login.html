@@ -31,8 +31,8 @@
     <form id="passkey-form" class="passkey-form" autocomplete="on" novalidate>
       <label for="pk-email" class="sr-only">Email address</label>
       <input type="email" id="pk-email" name="email" placeholder="you@email.com"
-             autocomplete="username webauthn" autocapitalize="off" spellcheck="false"
-             aria-describedby="login-intro" aria-invalid="false" autofocus required>
+             autocomplete="username webauthn" autocapitalize="off" autocorrect="off" spellcheck="false"
+             enterkeyhint="next" aria-describedby="login-intro" aria-invalid="false" autofocus required>
       <label for="pk-name" class="sr-only">Your name</label>
       <input type="text" id="pk-name" name="name" placeholder="Your name (for a new account)"
              autocomplete="name" aria-invalid="false" style="display:none;">
@@ -78,8 +78,9 @@
           <span id="pk-code-tail">Enter it below to confirm your email.</span></p>
         <label for="pk-code" class="sr-only">6-digit verification code</label>
         <input type="text" id="pk-code" name="code" placeholder="6-digit code"
-               inputmode="numeric" autocomplete="one-time-code" maxlength="6"
-               autocapitalize="off" spellcheck="false" aria-invalid="false">
+               inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"
+               autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done"
+               aria-invalid="false">
         <button type="button" id="pk-resend" class="passkey-link">Didn't get it? Resend the code</button>
       </div>
 
@@ -99,7 +100,7 @@
     <div class="login-buttons">
       {% if entra_enabled %}
       <a href="{{ url_for('auth.signin') }}" class="signin-btn ms-signin-btn">
-        <svg xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 21 21">
+        <svg xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 21 21" aria-hidden="true">
           <rect x="1" y="1" width="9" height="9" fill="#f25022"/>
           <rect x="1" y="11" width="9" height="9" fill="#00a4ef"/>
           <rect x="11" y="1" width="9" height="9" fill="#7fba00"/>
@@ -111,7 +112,7 @@
 
       {% if google_enabled %}
       <a href="{{ url_for('auth.google_signin') }}" class="signin-btn google-signin-btn">
-        <svg xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 48 48">
+        <svg xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 48 48" aria-hidden="true">
           <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
           <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
           <path fill="#FBBC05" d="M10.53 28.59a14.5 14.5 0 0 1 0-9.18l-7.98-6.19a24.0 24.0 0 0 0 0 21.56l7.98-6.19z"/>
@@ -147,6 +148,6 @@
 
 {% block scripts %}
 {% if passkey_enabled %}
-<script src="{{ url_for('static', filename='passkey.js') }}?v={{ asset_rev }}"></script>
+<script src="{{ url_for('static', filename='passkey.js') }}?v={{ asset_rev }}" defer></script>
 {% endif %}
 {% endblock %}

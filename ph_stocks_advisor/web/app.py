@@ -303,13 +303,19 @@ def create_app() -> Flask:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        # CSP: allow inline styles/scripts needed by the UI but block
-        # everything else.  Tighten further when moving to a build step.
+        response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        # CSP: disallow plugins, base-tag hijacking, and offsite form posts;
+        # keep inline styles while blocking inline scripts.
         response.headers.setdefault(
             "Content-Security-Policy",
             (
                 "default-src 'self'; "
                 "script-src 'self'; "
+                "object-src 'none'; "
+                "base-uri 'none'; "
+                "form-action 'self'; "
                 "worker-src 'self'; "
                 "manifest-src 'self'; "
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "

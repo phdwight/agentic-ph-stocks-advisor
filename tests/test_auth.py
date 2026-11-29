@@ -601,6 +601,10 @@ class TestLogout:
         resp = client.get("/auth/logout")
         assert resp.status_code == 302
         assert "login.microsoftonline.com" in resp.headers["Location"]
+        clear_data = resp.headers.get("Clear-Site-Data", "")
+        assert '"cookies"' in clear_data
+        assert '"storage"' in clear_data
+        assert '"cache"' in clear_data
 
         with client.session_transaction() as sess:
             assert "user" not in sess
@@ -761,6 +765,10 @@ class TestGoogleLogout:
         resp = google_client.get("/auth/logout")
         assert resp.status_code == 302
         assert "/auth/login" in resp.headers["Location"]
+        clear_data = resp.headers.get("Clear-Site-Data", "")
+        assert '"cookies"' in clear_data
+        assert '"storage"' in clear_data
+        assert '"cache"' in clear_data
 
         with google_client.session_transaction() as sess:
             assert "user" not in sess
