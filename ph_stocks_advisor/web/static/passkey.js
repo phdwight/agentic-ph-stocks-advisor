@@ -173,27 +173,52 @@
     return optResp.json();
   }
 
-  async function doLogin(options) {
+  async function doLogin(rawOptions) {
     if (!webauthnOK) throw userError(NO_WEBAUTHN_MSG);
-    options.challenge = b64urlToBuf(options.challenge);
-    (options.allowCredentials || []).forEach((c) => (c.id = b64urlToBuf(c.id)));
+    const rpId = rawOptions.rpId;
+    const publicKey =
+      typeof PublicKeyCredential.parseRequestOptionsFromJSON === "function"
+        ? PublicKeyCredential.parseRequestOptionsFromJSON(rawOptions)
+        : {
+            ...rawOptions,
+            challenge: b64urlToBuf(rawOptions.challenge),
+            allowCredentials: (rawOptions.allowCredentials || []).map((c) => ({
+              ...c,
+              id: b64urlToBuf(c.id),
+            })),
+          };
 
     busy(true, "Waiting for passkey…");
-    const cred = await navigator.credentials.get({ publicKey: options });
+    const cred = await navigator.credentials.get({ publicKey });
     busy(true, "Signing in…");
-    const payload = {
-      id: cred.id,
-      rawId: bufToB64url(cred.rawId),
-      type: cred.type,
-      response: {
-        clientDataJSON: bufToB64url(cred.response.clientDataJSON),
-        authenticatorData: bufToB64url(cred.response.authenticatorData),
-        signature: bufToB64url(cred.response.signature),
-        userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : null,
-      },
-      clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
-    };
+    const payload =
+      typeof cred.toJSON === "function"
+        ? cred.toJSON()
+        : {
+            id: cred.id,
+            rawId: bufToB64url(cred.rawId),
+            type: cred.type,
+            response: {
+              clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+              authenticatorData: bufToB64url(cred.response.authenticatorData),
+              signature: bufToB64url(cred.response.signature),
+              userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : null,
+            },
+            clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
+          };
     const done = await postCredential("/auth/passkey/login/complete", payload);
+    if (
+      !done.ok &&
+      done.status === 404 &&
+      typeof PublicKeyCredential.signalUnknownCredential === "function" &&
+      rpId &&
+      payload.id
+    ) {
+      await PublicKeyCredential.signalUnknownCredential({
+        rpId,
+        credentialId: payload.id,
+      }).catch(() => {});
+    }
     return done;
   }
 
@@ -216,28 +241,62 @@
       accept_disclaimer: true, // the server re-checks; the UI cannot be the only gate
     });
     if (!optResp.ok) throw await beginError(optResp);
-    const options = await optResp.json();
-    options.challenge = b64urlToBuf(options.challenge);
-    options.user.id = b64urlToBuf(options.user.id);
-    (options.excludeCredentials || []).forEach((c) => (c.id = b64urlToBuf(c.id)));
+    const rawOptions = await optResp.json();
+    const rpId = rawOptions.rp && rawOptions.rp.id;
+    const publicKey =
+      typeof PublicKeyCredential.parseCreationOptionsFromJSON === "function"
+        ? PublicKeyCredential.parseCreationOptionsFromJSON(rawOptions)
+        : {
+            ...rawOptions,
+            challenge: b64urlToBuf(rawOptions.challenge),
+            user: { ...rawOptions.user, id: b64urlToBuf(rawOptions.user.id) },
+            excludeCredentials: (rawOptions.excludeCredentials || []).map((c) => ({
+              ...c,
+              id: b64urlToBuf(c.id),
+            })),
+          };
 
     busy(true, "Waiting for passkey…");
-    const cred = await navigator.credentials.create({ publicKey: options });
+    const cred = await navigator.credentials.create({ publicKey });
     busy(true, "Creating account…");
-    const payload = {
-      id: cred.id,
-      rawId: bufToB64url(cred.rawId),
-      type: cred.type,
-      response: {
-        clientDataJSON: bufToB64url(cred.response.clientDataJSON),
-        attestationObject: bufToB64url(cred.response.attestationObject),
-        transports: cred.response.getTransports ? cred.response.getTransports() : [],
-      },
-      clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
-      authenticatorAttachment: cred.authenticatorAttachment || undefined,
-    };
-    const done = await postCredential("/auth/passkey/register/complete", payload);
-    return done;
+    const payload =
+      typeof cred.toJSON === "function"
+        ? cred.toJSON()
+        : {
+            id: cred.id,
+            rawId: bufToB64url(cred.rawId),
+            type: cred.type,
+            response: {
+              clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+              attestationObject: bufToB64url(cred.response.attestationObject),
+              transports: cred.response.getTransports ? cred.response.getTransports() : [],
+            },
+            clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
+            authenticatorAttachment: cred.authenticatorAttachment || undefined,
+          };
+    try {
+      const done = await postCredential("/auth/passkey/register/complete", payload);
+      if (
+        !done.ok &&
+        typeof PublicKeyCredential.signalUnknownCredential === "function" &&
+        rpId &&
+        payload.id
+      ) {
+        await PublicKeyCredential.signalUnknownCredential({
+          rpId,
+          credentialId: payload.id,
+        }).catch(() => {});
+      }
+      return done;
+    } catch (verifyErr) {
+      if (typeof PublicKeyCredential.signalUnknownCredential === "function" && rpId && payload.id) {
+        await PublicKeyCredential.signalUnknownCredential({
+          rpId,
+          credentialId: payload.id,
+        }).catch(() => {});
+      }
+      throw verifyErr;
+    }
   }
 
   /** Ask the server to (re)email a code for the current flow; true on success. */

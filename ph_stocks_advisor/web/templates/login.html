@@ -7,12 +7,12 @@
   <div class="login-card">
     <div class="login-header">
       <h1>
-        <span class="nav-brand-icon" style="display:inline-flex;margin-right:0.5rem;width:32px;height:32px;vertical-align:middle;">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+        <span class="nav-brand-icon" style="display:inline-flex;margin-right:0.5rem;width:32px;height:32px;vertical-align:middle;" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
         </span>
         PH Stocks Advisor
       </h1>
-      <p>Sign in to access AI-powered Philippine stock analysis</p>
+      <p id="login-intro">Sign in to access AI-powered Philippine stock analysis</p>
     </div>
 
     {% if login_prompt %}
@@ -31,7 +31,8 @@
     <form id="passkey-form" class="passkey-form" autocomplete="on" novalidate>
       <label for="pk-email" class="sr-only">Email address</label>
       <input type="email" id="pk-email" name="email" placeholder="you@email.com"
-             autocomplete="username webauthn" autocapitalize="off" spellcheck="false" aria-invalid="false" required>
+             autocomplete="username webauthn" autocapitalize="off" spellcheck="false"
+             aria-describedby="login-intro" aria-invalid="false" autofocus required>
       <label for="pk-name" class="sr-only">Your name</label>
       <input type="text" id="pk-name" name="name" placeholder="Your name (for a new account)"
              autocomplete="name" aria-invalid="false" style="display:none;">

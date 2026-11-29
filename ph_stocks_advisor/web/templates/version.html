@@ -22,11 +22,11 @@
     <h2>Build information</h2>
     <div class="section-body">
       <table class="metrics-table">
-        <tr><th>Application version</th><td>{{ app_version }}</td></tr>
-        <tr><th>Git tag</th><td>v{{ app_version }}</td></tr>
-        <tr><th>Container image</th><td><code>{{ image_ref }}</code></td></tr>
-        <tr><th>Static asset revision</th><td><code>{{ asset_rev }}</code></td></tr>
-        <tr><th>Machine-readable</th><td><a href="/version.json">/version.json</a></td></tr>
+        <tr><th scope="row">Application version</th><td>{{ app_version }}</td></tr>
+        <tr><th scope="row">Git tag</th><td>v{{ app_version }}</td></tr>
+        <tr><th scope="row">Container image</th><td><code>{{ image_ref }}</code></td></tr>
+        <tr><th scope="row">Static asset revision</th><td><code>{{ asset_rev }}</code></td></tr>
+        <tr><th scope="row">Machine-readable</th><td><a href="/version.json">/version.json</a></td></tr>
       </table>
     </div>
   </section>

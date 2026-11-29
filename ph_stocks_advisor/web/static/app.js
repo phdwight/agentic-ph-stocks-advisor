@@ -250,17 +250,18 @@ document.addEventListener("DOMContentLoaded", () => {
     let history;
     if (!sidebar) {
       sidebar = document.createElement("aside");
+      sidebar.id = "recent-sidebar";
       sidebar.className = "sidebar";
       sidebar.setAttribute("aria-label", "Recently analysed tickers");
       sidebar.innerHTML = `
         <div class="sidebar-head">
           <h2 class="sidebar-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
             Recent
           </h2>
           <button type="button" class="sidebar-close" data-close-drawer aria-label="Close recent drawer">&times;</button>
         </div>
-        <ul class="sidebar-history"></ul>`;
+        <ul class="sidebar-history" role="list"></ul>`;
       layout.prepend(sidebar);
       history = sidebar.querySelector(".sidebar-history");
     } else {
@@ -268,6 +269,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!history) {
         history = document.createElement("ul");
         history.className = "sidebar-history";
+        history.setAttribute("role", "list");
         sidebar.appendChild(history);
       }
     }
@@ -283,7 +285,7 @@ document.addEventListener("DOMContentLoaded", () => {
       todayGroup.className = "sidebar-day";
       todayGroup.innerHTML = `
         <div class="sidebar-day-label">${todayLabel}</div>
-        <ul class="sidebar-tickers"></ul>`;
+        <ul class="sidebar-tickers" role="list"></ul>`;
       history.prepend(todayGroup);
     }
     tickers = todayGroup.querySelector(".sidebar-tickers");
@@ -390,12 +392,13 @@ document.addEventListener("DOMContentLoaded", () => {
         row.innerHTML = `
           <td><span class="chip-symbol">${sym}</span></td>
           <td>
-            <span class="tracker-status-pill pending-pill"><span class="tracker-dot"></span>${stepLabel}…</span>
+            <span class="tracker-status-pill pending-pill"><span class="tracker-dot" aria-hidden="true"></span><span class="tracker-step-text"></span></span>
           </td>
           <td><span class="tracker-elapsed" data-ts="${t.ts}"></span></td>
           <td class="tracker-actions">
-            <button class="tracker-cancel" data-symbol="${sym}" data-task="${t.taskId}" title="Cancel">✕</button>
+            <button type="button" class="tracker-cancel" data-symbol="${sym}" data-task="${t.taskId}" aria-label="Cancel ${sym} analysis" title="Cancel">✕</button>
           </td>`;
+        row.querySelector(".tracker-step-text").textContent = `${stepLabel}…`;
       } else if (t.status === "done") {
         row.className = "tracker-row tracker-row-done";
         row.innerHTML = `
@@ -403,8 +406,8 @@ document.addEventListener("DOMContentLoaded", () => {
           <td><span class="tracker-status-pill done-pill">✓ Complete</span></td>
           <td></td>
           <td class="tracker-actions">
-            <a href="/report/${sym}" class="btn-small">View</a>
-            <button class="tracker-dismiss" data-symbol="${sym}">✕</button>
+            <a href="/report/${encodeURIComponent(sym)}" class="btn-small" aria-label="View ${sym} report">View</a>
+            <button type="button" class="tracker-dismiss" data-symbol="${sym}" aria-label="Dismiss ${sym}">✕</button>
           </td>`;
       } else if (t.status === "error") {
         const fullMsg = t.msg || "Unknown error";
@@ -413,12 +416,15 @@ document.addEventListener("DOMContentLoaded", () => {
         row.className = "tracker-row tracker-row-error";
         row.innerHTML = `
           <td><span class="chip-symbol">${sym}</span></td>
-          <td><span class="tracker-status-pill error-pill" title="${fullMsg.replace(/"/g, '&quot;')}">✕ ${shortMsg}</span></td>
+          <td><span class="tracker-status-pill error-pill"></span></td>
           <td></td>
           <td class="tracker-actions">
-            <button class="tracker-retry" data-symbol="${sym}">↻ Retry</button>
-            <button class="tracker-dismiss" data-symbol="${sym}">✕</button>
+            <button type="button" class="tracker-retry" data-symbol="${sym}" aria-label="Retry ${sym} analysis">↻ Retry</button>
+            <button type="button" class="tracker-dismiss" data-symbol="${sym}" aria-label="Dismiss ${sym}">✕</button>
           </td>`;
+        const errPill = row.querySelector(".error-pill");
+        errPill.textContent = `✕ ${shortMsg}`;
+        errPill.setAttribute("title", fullMsg);
       }
 
       trackerList.appendChild(row);
@@ -645,7 +651,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function pollStatus(taskId, symbol) {
     const interval = setInterval(async () => {
       try {
-        const resp = await fetch(`/status/${taskId}`);
+        const resp = await fetch(`/status/${taskId}`, { priority: "low" });
         const data = await resp.json();
 
         if (data.done) {

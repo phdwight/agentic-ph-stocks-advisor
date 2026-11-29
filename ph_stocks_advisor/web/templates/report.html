@@ -158,13 +158,15 @@
         <label for="holding-shares">Total Shares Held</label>
         <input type="number" id="holding-shares" name="shares" min="1" step="1"
                placeholder="e.g. 1000"
-               value="{{ '%.0f'|format(user_holding.shares) if user_holding else '' }}" autofocus required>
+               value="{{ '%.0f'|format(user_holding.shares) if user_holding else '' }}"
+               aria-invalid="false" autofocus required>
       </div>
       <div class="modal-field">
         <label for="holding-avg-cost">Average Cost per Share (₱)</label>
         <input type="number" id="holding-avg-cost" name="avg_cost" min="0.0001" step="any"
                placeholder="e.g. 25.50"
-               value="{{ '%.4f'|format(user_holding.avg_cost) if user_holding else '' }}" required>
+               value="{{ '%.4f'|format(user_holding.avg_cost) if user_holding else '' }}"
+               aria-invalid="false" required>
       </div>
       <div id="modal-error" class="modal-error" role="alert" style="display:none;"></div>
       <div class="modal-actions">

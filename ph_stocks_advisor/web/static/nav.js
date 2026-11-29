@@ -180,7 +180,13 @@
 
     const targetPath = new URL(route.url).pathname;
     tabbarItems().forEach((a) => {
-      a.classList.toggle("is-active", new URL(a.href).pathname === targetPath);
+      const isCurrent = new URL(a.href).pathname === targetPath;
+      a.classList.toggle("is-active", isCurrent);
+      if (isCurrent) {
+        a.setAttribute("aria-current", "page");
+      } else {
+        a.removeAttribute("aria-current");
+      }
     });
 
     announce(`Loading ${describe(route)}…`);
@@ -200,7 +206,15 @@
     main.removeAttribute("aria-busy");
     setViewClasses(s.viewClasses);
     document.title = s.title;
-    tabbarItems().forEach((a) => a.classList.toggle("is-active", s.activeTabs.includes(a)));
+    tabbarItems().forEach((a) => {
+      const wasActive = s.activeTabs.includes(a);
+      a.classList.toggle("is-active", wasActive);
+      if (wasActive) {
+        a.setAttribute("aria-current", "page");
+      } else {
+        a.removeAttribute("aria-current");
+      }
+    });
     window.scrollTo(s.scrollX, s.scrollY);
     if (s.focus && s.focus.isConnected && typeof s.focus.focus === "function") {
       s.focus.focus({ preventScroll: true });
