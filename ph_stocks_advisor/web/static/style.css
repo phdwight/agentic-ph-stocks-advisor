@@ -314,6 +314,7 @@ html {
 
 body {
   font-family: var(--font-sans);
+  font-size-adjust: from-font;
   background-color: var(--bg);
   background-image: var(--ambient-glow);
   background-repeat: no-repeat;
@@ -327,6 +328,29 @@ body {
   padding-left: env(safe-area-inset-left);
   padding-right: env(safe-area-inset-right);
   overscroll-behavior-y: none;
+}
+
+code,
+:where(
+  .nav-exchange-pill,
+  .input-group.search-command input,
+  .search-kbd,
+  .quick-pick,
+  .nav-type-toggle,
+  .tracker-count,
+  .tracker-elapsed,
+  .chip-symbol,
+  .band-pill b,
+  .sidebar-ticker-symbol,
+  .rail-sym,
+  .rail-price,
+  .current-price-value,
+  .verdict-score b,
+  #pk-code,
+  .doc-version-number
+) {
+  font-size-adjust: from-font;
+  font-size-adjust: ch-width from-font;
 }
 
 body.drawer-open {
@@ -2817,6 +2841,12 @@ dialog.modal-dialog[open] {
   --label-4: "Action";
 }
 
+.history-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
 .history-table th,
 .history-table td {
   padding: 0.8rem 1.2rem;
@@ -3095,6 +3125,7 @@ dialog.modal-dialog[open] {
 .consent-scroll {
   max-height: 220px;
   overflow-y: auto;
+  container-type: scroll-state;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -3102,6 +3133,76 @@ dialog.modal-dialog[open] {
   background: var(--bg-secondary);
   font-size: 0.78rem;
   line-height: 1.5;
+}
+
+.consent-scroll::before,
+.consent-scroll::after {
+  content: "";
+  display: block;
+  position: sticky;
+  block-size: 0.75rem;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.consent-scroll::before {
+  inset-block-start: 0;
+  margin-block-end: -0.75rem;
+  background: radial-gradient(farthest-side at 50% 0, rgb(15 23 42 / 0.16), transparent);
+}
+
+.consent-scroll::after {
+  inset-block-end: 0;
+  margin-block-start: -0.75rem;
+  background: radial-gradient(farthest-side at 50% 100%, rgb(15 23 42 / 0.16), transparent);
+}
+
+@container scroll-state(scrollable: block-start) {
+  .consent-scroll::before {
+    opacity: 1;
+  }
+}
+
+@container scroll-state(scrollable: block-end) {
+  .consent-scroll::after {
+    opacity: 1;
+  }
+}
+
+@supports not (container-type: scroll-state) {
+  .consent-scroll::before,
+  .consent-scroll::after {
+    animation: show-scroll-shadow linear both;
+    animation-timeline: scroll();
+  }
+
+  .consent-scroll::before {
+    animation-range: 0 1.5rem;
+  }
+
+  .consent-scroll::after {
+    animation-direction: reverse;
+    animation-range: calc(100% - 1.5rem) 100%;
+  }
+}
+
+@keyframes show-scroll-shadow {
+  to {
+    opacity: 1;
+  }
+}
+
+@supports not ((container-type: scroll-state) or (animation-timeline: scroll())) {
+  .consent-scroll {
+    background:
+      linear-gradient(var(--bg-secondary) 30%, transparent) top / 100% 2rem no-repeat local,
+      linear-gradient(transparent, var(--bg-secondary) 70%) bottom / 100% 2rem no-repeat local,
+      radial-gradient(farthest-side at 50% 0, rgb(15 23 42 / 0.16), transparent) top / 100% 0.75rem no-repeat,
+      radial-gradient(farthest-side at 50% 100%, rgb(15 23 42 / 0.16), transparent) bottom / 100% 0.75rem no-repeat,
+      var(--bg-secondary);
+  }
 }
 
 @supports not (scrollbar-color: auto) {
@@ -3440,6 +3541,7 @@ progress.loading-spinner.inline-spinner:indeterminate {
 
   .tabbar-item:hover,
   .tabbar-item.is-active,
+  .tabbar-item[aria-current="page"],
   .tabbar-item[aria-expanded="true"] {
     color: var(--accent);
   }

@@ -42,6 +42,7 @@
         enterkeyhint="search"
         maxlength="12"
         aria-label="PSE stock ticker symbol"
+        aria-invalid="false"
         required
       >
       <button type="button" id="symbol-clear" class="search-clear" aria-label="Clear ticker" hidden>&times;</button>
@@ -102,10 +103,10 @@
     <table class="tracker-table">
       <thead>
         <tr>
-          <th>Ticker</th>
-          <th>Progress</th>
-          <th>Elapsed</th>
-          <th></th>
+          <th scope="col">Ticker</th>
+          <th scope="col">Progress</th>
+          <th scope="col">Elapsed</th>
+          <th scope="col"><span class="sr-only">Actions</span></th>
         </tr>
       </thead>
       <tbody id="tracker-list"></tbody>

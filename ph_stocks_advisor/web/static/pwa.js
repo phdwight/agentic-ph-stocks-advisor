@@ -248,18 +248,46 @@
     // 4. Mobile Recent slide-over drawer & bottom tab bar actions
     const backdrop = document.getElementById("sidebar-backdrop");
     const mobileDrawerMedia = window.matchMedia ? window.matchMedia("(max-width: 900px)") : null;
-    const closeDrawer = () => {
-      document.body.classList.remove("drawer-open");
-      if (backdrop) backdrop.hidden = true;
-      document.querySelectorAll("[data-open-recent]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+    let drawerTrigger = null;
+
+    const setOutsideInert = (isInert) => {
+      document.querySelectorAll(".navbar, main, .footer").forEach((el) => {
+        if (isInert) {
+          el.inert = true;
+        } else {
+          el.inert = false;
+        }
+      });
     };
 
-    const openDrawer = () => {
+    const closeDrawer = (restoreFocus = false) => {
+      const wasOpen = document.body.classList.contains("drawer-open");
+      document.body.classList.remove("drawer-open");
+      if (backdrop) backdrop.hidden = true;
+      setOutsideInert(false);
+      const sidebar = document.querySelector(".sidebar");
+      if (sidebar) {
+        sidebar.removeAttribute("role");
+        sidebar.removeAttribute("aria-modal");
+      }
+      document.querySelectorAll("[data-open-recent]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+      if (wasOpen && restoreFocus && drawerTrigger && drawerTrigger.isConnected) {
+        drawerTrigger.focus({ preventScroll: true });
+      }
+      drawerTrigger = null;
+    };
+
+    const openDrawer = (triggerBtn) => {
       const sidebar = document.querySelector(".sidebar");
       if (sidebar && window.getComputedStyle(sidebar).display !== "none") {
+        drawerTrigger = triggerBtn instanceof HTMLElement ? triggerBtn : null;
         document.body.classList.add("drawer-open");
         if (backdrop) backdrop.hidden = false;
+        sidebar.setAttribute("role", "dialog");
+        sidebar.setAttribute("aria-modal", "true");
+        setOutsideInert(true);
         document.querySelectorAll("[data-open-recent]").forEach((b) => b.setAttribute("aria-expanded", "true"));
+        sidebar.querySelector("[data-close-drawer]")?.focus({ preventScroll: true });
         return;
       }
       // Fallback when no personal sidebar exists yet: scroll to recent stocks or search
@@ -280,26 +308,26 @@
     document.querySelectorAll("[data-open-recent]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (document.body.classList.contains("drawer-open")) {
-          closeDrawer();
+          closeDrawer(true);
         } else {
-          openDrawer();
+          openDrawer(btn);
         }
       });
     });
 
-    backdrop?.addEventListener("click", closeDrawer);
+    backdrop?.addEventListener("click", () => closeDrawer(true));
     if (mobileDrawerMedia && typeof mobileDrawerMedia.addEventListener === "function") {
       mobileDrawerMedia.addEventListener("change", (e) => {
-        if (!e.matches) closeDrawer();
+        if (!e.matches) closeDrawer(false);
       });
     }
     window.addEventListener("pageshow", (e) => {
-      if (e.persisted) closeDrawer();
+      if (e.persisted) closeDrawer(false);
     });
     document.addEventListener("click", (e) => {
-      if (e.target.closest("[data-close-drawer]")) closeDrawer();
+      if (e.target.closest("[data-close-drawer]")) closeDrawer(true);
       if (document.body.classList.contains("drawer-open") && e.target.closest(".sidebar-ticker")) {
-        closeDrawer();
+        closeDrawer(false);
       }
     });
 
@@ -445,7 +473,7 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
-        closeDrawer();
+        closeDrawer(true);
       }
       // "/" shortcut focuses ticker search when not typing in an input
       if (

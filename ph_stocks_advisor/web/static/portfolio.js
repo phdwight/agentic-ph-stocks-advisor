@@ -48,6 +48,60 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const sharesInput = document.getElementById("holding-shares");
   const avgCostInput = document.getElementById("holding-avg-cost");
+  const flaggedInputs = new WeakSet();
+  const dirtyState = new WeakMap();
+  const supportsUserInvalid = Boolean(window.CSS?.supports?.("selector(:user-invalid)"));
+
+  function syncFieldAria(el) {
+    if (!el || !el.matches?.("input")) return;
+    let isUserInvalid = false;
+    if (supportsUserInvalid) {
+      try {
+        isUserInvalid = el.matches(":user-invalid");
+      } catch {
+        isUserInvalid = false;
+      }
+    } else {
+      const st = dirtyState.get(el);
+      if (st && st.hasInteracted && st.hasBlurred) {
+        isUserInvalid = !el.validity.valid;
+        el.classList.toggle("user-invalid-fallback", isUserInvalid);
+        el.classList.toggle("user-valid-fallback", !isUserInvalid);
+      }
+    }
+    if (isUserInvalid) {
+      el.setAttribute("aria-invalid", "true");
+      flaggedInputs.add(el);
+    } else if (flaggedInputs.has(el) || el.getAttribute("aria-invalid") !== "true") {
+      el.setAttribute("aria-invalid", "false");
+      flaggedInputs.delete(el);
+    }
+  }
+
+  form.querySelectorAll("input").forEach((el) => syncFieldAria(el));
+  form.addEventListener("blur", (e) => {
+    const st = dirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+    st.hasBlurred = true;
+    dirtyState.set(e.target, st);
+    syncFieldAria(e.target);
+  }, true);
+  form.addEventListener("input", (e) => {
+    const st = dirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+    st.hasInteracted = true;
+    dirtyState.set(e.target, st);
+    syncFieldAria(e.target);
+  });
+  form.addEventListener("change", (e) => {
+    const st = dirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+    st.hasInteracted = true;
+    dirtyState.set(e.target, st);
+    syncFieldAria(e.target);
+  }, true);
+  form.addEventListener("invalid", (e) => {
+    dirtyState.set(e.target, { hasInteracted: true, hasBlurred: true });
+    syncFieldAria(e.target);
+  }, true);
+
   const closeModal = () => {
     if (!modal.open) return;
     if (window.ModernDialog) {
@@ -62,8 +116,13 @@ document.addEventListener("DOMContentLoaded", () => {
     modalError.style.display = "none";
     form.style.display = "";
     modalProgress.style.display = "none";
-    sharesInput?.setAttribute("aria-invalid", "false");
-    avgCostInput?.setAttribute("aria-invalid", "false");
+    [sharesInput, avgCostInput].forEach((el) => {
+      if (!el) return;
+      dirtyState.delete(el);
+      flaggedInputs.delete(el);
+      el.classList.remove("user-invalid-fallback", "user-valid-fallback");
+      el.setAttribute("aria-invalid", "false");
+    });
     if (!modal.open) modal.showModal();
   });
 
@@ -204,7 +263,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function pollTask(taskId, shares, avgCost, portfolioTaskId) {
     const iv = setInterval(async () => {
       try {
-        const resp = await fetch(`/status/${taskId}`);
+        const resp = await fetch(`/status/${taskId}`, { priority: "low" });
         const data = await resp.json();
 
         if (data.done || data.state === "SUCCESS" || data.state === "FAILURE") {
@@ -297,7 +356,10 @@ document.addEventListener("DOMContentLoaded", () => {
   /** Show an error message inline in the portfolio section. */
   function showInlineError(msg) {
     if (!portfolioSection || !portfolioBody) return;
-    portfolioBody.innerHTML = `<p class="portfolio-inline-error">${msg}</p>`;
+    const p = document.createElement("p");
+    p.className = "portfolio-inline-error";
+    p.textContent = msg;
+    portfolioBody.replaceChildren(p);
     portfolioSection.style.display = "";
   }
 });

@@ -238,9 +238,14 @@ class TestModernWebGuidance:
 
         assert '<meta name="color-scheme" content="light dark">' in html
         assert '<meta name="text-scale" content="scale">' in html
+        assert '<nav class="navbar" aria-label="Primary">' in html
+        assert 'aria-current="page" data-nav-search' in html
+        assert 'aria-controls="recent-sidebar"' in html
         assert 'role="region" aria-label="Notifications"' in html
         assert 'id="nav-toast" class="nav-toast" popover="manual"' in html
         assert 'popovertarget="nav-toast" popovertargetaction="hide"' in html
+        assert '<th scope="col">Ticker</th>' in html
+        assert '<th scope="col"><span class="sr-only">Actions</span></th>' in html
 
         # Native top-layer <dialog> without redundant role="dialog" / aria-modal
         assert '<dialog id="ios-install-sheet" class="ios-sheet-dialog" closedby="any"' in html
@@ -290,11 +295,20 @@ class TestModernWebGuidance:
         assert '<dialog id="holdings-modal" class="modal-dialog" closedby="any"' in html
         assert 'aria-labelledby="holdings-modal-title"' in html
         assert 'class="loading-spinner inline-spinner"' in html
+        assert 'id="recent-sidebar" class="sidebar"' in html
+        assert '<ul class="sidebar-history" role="list">' in html
+        assert '<ul class="sidebar-tickers" role="list">' in html
 
         hist_resp = anon_client.get("/history/BDO")
         assert hist_resp.status_code == 200
         hist_html = hist_resp.get_data(as_text=True)
         assert 'tabindex="0" role="region" aria-labelledby="history-heading" class="table-wrapper"' in hist_html
+        assert '<th scope="col">ID</th>' in hist_html
+        assert '<th scope="col">Verdict</th>' in hist_html
+
+        ver_resp = anon_client.get("/version", headers={"Accept": "text/html"})
+        assert ver_resp.status_code == 200
+        assert '<th scope="row">Application version</th>' in ver_resp.get_data(as_text=True)
 
     def test_modern_css_features_present_and_root_font_size_unpinned(self, anon_client):
         css = anon_client.get("/static/style.css").get_data(as_text=True)
@@ -302,7 +316,34 @@ class TestModernWebGuidance:
         assert "@view-transition" in css
         assert "text-wrap: balance;" in css
         assert "text-wrap: pretty;" in css
+        assert "font-size-adjust: from-font;" in css
+        assert "font-size-adjust: ch-width from-font;" in css
+        assert "container-type: scroll-state;" in css
+        assert "@container scroll-state(scrollable: block-start)" in css
         assert "transition-behavior: allow-discrete;" in css
         assert "@starting-style" in css
         assert "@container (width < 520px)" in css
         assert not re.search(r"html\s*\{[^}]*font-size\s*:\s*16px", css, flags=re.DOTALL)
+
+    def test_modern_js_passkey_polling_and_drawer_modality(self, anon_client):
+        passkey_js = anon_client.get("/static/passkey.js").get_data(as_text=True)
+        assert "parseRequestOptionsFromJSON" in passkey_js
+        assert "parseCreationOptionsFromJSON" in passkey_js
+        assert "cred.toJSON" in passkey_js
+        assert "signalUnknownCredential" in passkey_js
+
+        app_js = anon_client.get("/static/app.js").get_data(as_text=True)
+        assert 'priority: "low"' in app_js
+        assert 'role="list"' in app_js
+
+        portfolio_js = anon_client.get("/static/portfolio.js").get_data(as_text=True)
+        assert 'priority: "low"' in portfolio_js
+        assert ":user-invalid" in portfolio_js
+
+        pwa_js = anon_client.get("/static/pwa.js").get_data(as_text=True)
+        assert "el.inert = true" in pwa_js
+        assert 'sidebar.setAttribute("role", "dialog")' in pwa_js
+        assert 'sidebar.setAttribute("aria-modal", "true")' in pwa_js
+
+        nav_js = anon_client.get("/static/nav.js").get_data(as_text=True)
+        assert 'setAttribute("aria-current", "page")' in nav_js

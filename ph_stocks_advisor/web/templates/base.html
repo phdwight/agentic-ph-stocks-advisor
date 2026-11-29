@@ -35,7 +35,7 @@
     <span>You’re offline — live analyses pause until reconnected.</span>
   </div>
 
-  <nav class="navbar">
+  <nav class="navbar" aria-label="Primary">
     <div class="container nav-inner">
       <a href="/" class="nav-brand">
         <span class="nav-brand-icon" aria-hidden="true">
@@ -95,19 +95,19 @@
 
   <div class="layout">
     {% if current_user and sidebar_history %}
-    <aside class="sidebar" aria-label="Recently analysed tickers">
+    <aside id="recent-sidebar" class="sidebar" aria-label="Recently analysed tickers">
       <div class="sidebar-head">
         <h2 class="sidebar-title">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
           Recent
         </h2>
         <button type="button" class="sidebar-close" data-close-drawer aria-label="Close recent drawer">&times;</button>
       </div>
-      <ul class="sidebar-history">
+      <ul class="sidebar-history" role="list">
         {% for group in sidebar_history %}
         <li class="sidebar-day">
           <div class="sidebar-day-label">{{ group.date.strftime('%b %d, %Y') }}</div>
-          <ul class="sidebar-tickers">
+          <ul class="sidebar-tickers" role="list">
             {% for stock in group.stocks %}
             <li>
               <a href="/report/{{ stock.symbol }}" class="sidebar-ticker" data-symbol="{{ stock.symbol }}">
@@ -164,11 +164,11 @@
 
   <!-- Mobile PWA bottom navigation bar -->
   <nav class="mobile-tabbar" aria-label="Mobile navigation">
-    <a href="/" class="tabbar-item{% if request.endpoint == 'index' %} is-active{% endif %}" data-nav-search>
+    <a href="/" class="tabbar-item{% if request.endpoint == 'index' %} is-active{% endif %}"{% if request.endpoint == 'index' %} aria-current="page"{% endif %} data-nav-search>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <span>Search</span>
     </a>
-    <button type="button" class="tabbar-item" data-open-recent aria-expanded="false">
+    <button type="button" class="tabbar-item" data-open-recent aria-expanded="false" aria-controls="recent-sidebar">
       <span class="tabbar-icon-wrap">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         {% if current_user and sidebar_history %}<span id="mobile-recent-dot" class="tabbar-dot"></span>{% endif %}
@@ -180,12 +180,12 @@
       <span>Install</span>
     </button>
     {% if auth_enabled and not current_user %}
-    <a href="{{ url_for('auth.login') }}" class="tabbar-item{% if request.endpoint == 'auth.login' %} is-active{% endif %}">
+    <a href="{{ url_for('auth.login') }}" class="tabbar-item{% if request.endpoint == 'auth.login' %} is-active{% endif %}"{% if request.endpoint == 'auth.login' %} aria-current="page"{% endif %}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
       <span>Sign In</span>
     </a>
     {% else %}
-    <a href="/disclaimer" class="tabbar-item{% if request.endpoint == 'disclaimer' %} is-active{% endif %}">
+    <a href="/disclaimer" class="tabbar-item{% if request.endpoint == 'disclaimer' %} is-active{% endif %}"{% if request.endpoint == 'disclaimer' %} aria-current="page"{% endif %}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       <span>Terms</span>
     </a>
