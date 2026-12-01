@@ -9,7 +9,7 @@
   <!-- ── Left rail (console) / top header (stream) ─────────────────── -->
   <aside class="report-rail">
     <a href="/" class="rail-back">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
       New search
     </a>
 
@@ -23,12 +23,12 @@
       </p>
       {% if market_open_stale %}
       <p class="rail-note">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         Market is open — showing the last report. A fresh analysis is available {{ next_cutoff_label }}.
       </p>
       {% elif quota_exhausted_stale %}
       <p class="rail-note">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         Daily analysis limit reached — showing the last report. Your quota resets {{ next_cutoff_label }}.
       </p>
       {% endif %}
@@ -52,12 +52,12 @@
 
     <div class="rail-actions">
       <a href="/history/{{ record.symbol }}" class="btn btn-secondary btn-sm">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         History
       </a>
       {% if is_elevated %}
       <button type="button" id="portfolio-btn" class="btn btn-portfolio btn-sm" data-symbol="{{ record.symbol }}">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 9h20"/><path d="M10 3v6"/></svg>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 9h20"/><path d="M10 3v6"/></svg>
         My Position
       </button>
       {% endif %}
@@ -73,28 +73,28 @@
         <article class="agent-card bp{% if is_lead %} lead{% endif %}">
           <div class="agent-hd">
             {% if is_lead %}
-              <span class="section-icon section-icon-summary"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+              <span class="section-icon section-icon-summary" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
               {% set role = 'Overview' %}
             {% elif 'price' in tl and 'movement' not in tl %}
-              <span class="section-icon section-icon-price"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span>
+              <span class="section-icon section-icon-price" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span>
               {% set role = 'Technical' %}
             {% elif 'dividend' in tl %}
-              <span class="section-icon section-icon-dividend"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg></span>
+              <span class="section-icon section-icon-dividend" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg></span>
               {% set role = 'Income' %}
             {% elif 'movement' in tl or 'trend' in tl %}
-              <span class="section-icon section-icon-movement"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#C4A050" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></span>
+              <span class="section-icon section-icon-movement" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#C4A050" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></span>
               {% set role = 'Fund flow' %}
             {% elif 'valuation' in tl or 'fair value' in tl %}
-              <span class="section-icon section-icon-valuation"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4A80A0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect x="4" y="8" width="4" height="13" rx="1"/><rect x="10" y="5" width="4" height="16" rx="1"/><rect x="16" y="10" width="4" height="11" rx="1"/></svg></span>
+              <span class="section-icon section-icon-valuation" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4A80A0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"/><rect x="4" y="8" width="4" height="13" rx="1"/><rect x="10" y="5" width="4" height="16" rx="1"/><rect x="16" y="10" width="4" height="11" rx="1"/></svg></span>
               {% set role = 'Fundamentals' %}
             {% elif 'controversy' in tl or 'risk' in tl %}
-              <span class="section-icon section-icon-risk"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#D85E52" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+              <span class="section-icon section-icon-risk" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#D85E52" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
               {% set role = 'Risk' %}
             {% elif 'why' in tl %}
-              <span class="section-icon section-icon-summary"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+              <span class="section-icon section-icon-summary" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
               {% set role = 'Rationale' %}
             {% else %}
-              <span class="section-icon section-icon-summary"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+              <span class="section-icon section-icon-summary" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
               {% set role = 'Market mood' %}
             {% endif %}
             <span class="agent-id">
@@ -114,11 +114,14 @@
 
 {% if is_elevated %}
 <!-- Portfolio Advisory Section (visible only to the elevated user) -->
-<div id="portfolio-section" class="portfolio-section" {% if not portfolio_report and not portfolio_inflight_task_id %}style="display:none;"{% endif %}>
+<div id="portfolio-section" class="portfolio-section"
+     data-portfolio-cooldown="{{ 'true' if portfolio_on_cooldown else 'false' }}"
+     data-portfolio-inflight-task-id="{{ portfolio_inflight_task_id or '' }}"
+     {% if not portfolio_report and not portfolio_inflight_task_id %}style="display:none;"{% endif %}>
   <section class="report-section portfolio-report-section">
     <h2>
-      <span class="section-icon section-icon-portfolio">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 9h20"/><path d="M10 3v6"/></svg>
+      <span class="section-icon section-icon-portfolio" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 9h20"/><path d="M10 3v6"/></svg>
       </span>
       Personalised Portfolio Advisory
       <span class="elevated-only-badge">Elevated Only</span>
@@ -157,6 +160,7 @@
       <div class="modal-field">
         <label for="holding-shares">Total Shares Held</label>
         <input type="number" id="holding-shares" name="shares" min="1" step="1"
+               inputmode="numeric" enterkeyhint="next"
                placeholder="e.g. 1000"
                value="{{ '%.0f'|format(user_holding.shares) if user_holding else '' }}"
                aria-invalid="false" autofocus required>
@@ -164,6 +168,7 @@
       <div class="modal-field">
         <label for="holding-avg-cost">Average Cost per Share (₱)</label>
         <input type="number" id="holding-avg-cost" name="avg_cost" min="0.0001" step="any"
+               inputmode="decimal" enterkeyhint="done"
                placeholder="e.g. 25.50"
                value="{{ '%.4f'|format(user_holding.avg_cost) if user_holding else '' }}"
                aria-invalid="false" required>
@@ -190,12 +195,8 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='report-viz.js') }}?v={{ asset_rev }}"></script>
+<script src="{{ url_for('static', filename='report-viz.js') }}?v={{ asset_rev }}" defer fetchpriority="low"></script>
 {% if is_elevated %}
-<script>
-  window.__portfolioCooldown = {{ portfolio_on_cooldown | tojson }};
-  window.__portfolioInflightTaskId = {{ portfolio_inflight_task_id | tojson }};
-</script>
-<script src="{{ url_for('static', filename='portfolio.js') }}?v={{ asset_rev }}"></script>
+<script src="{{ url_for('static', filename='portfolio.js') }}?v={{ asset_rev }}" defer fetchpriority="low"></script>
 {% endif %}
 {% endblock %}

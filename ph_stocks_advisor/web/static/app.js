@@ -118,6 +118,15 @@ document.addEventListener("DOMContentLoaded", () => {
   /*  Carousel: build row tracks for seamless marquee                   */
   /* ================================================================== */
 
+  const pauseBtn = document.getElementById("marquee-pause-btn");
+  const chipsWrapper = document.querySelector(".stock-chips-wrapper");
+  if (pauseBtn && chipsWrapper) {
+    pauseBtn.addEventListener("click", () => {
+      const paused = chipsWrapper.toggleAttribute("data-paused");
+      pauseBtn.textContent = paused ? "Play" : "Pause";
+    });
+  }
+
   function calibrateCarousel() {
     const el = document.getElementById("stock-chips");
     const wrapper = document.querySelector(".stock-chips-wrapper");
@@ -135,17 +144,26 @@ document.addEventListener("DOMContentLoaded", () => {
     // 3. Gather originals
     const originals = Array.from(el.querySelectorAll(".stock-chip"));
     const count = originals.length;
-    if (count === 0) return;
+    if (count === 0) {
+      if (pauseBtn) pauseBtn.hidden = true;
+      return;
+    }
 
     // ≤5 chips → static centered row, no animation
     if (count <= 5) {
       wrapper.setAttribute("data-static", "");
+      wrapper.removeAttribute("data-paused");
+      if (pauseBtn) {
+        pauseBtn.hidden = true;
+        pauseBtn.textContent = "Pause";
+      }
       el.classList.add("calibrated");
       return;
     }
 
     // >5 chips → marquee mode with independent row tracks
     wrapper.removeAttribute("data-static");
+    if (pauseBtn) pauseBtn.hidden = false;
     const numRows = count <= 10 ? 2 : 3;
 
     // 4. Create row track elements
@@ -411,8 +429,6 @@ document.addEventListener("DOMContentLoaded", () => {
           </td>`;
       } else if (t.status === "error") {
         const fullMsg = t.msg || "Unknown error";
-        // Show a short label in the pill; full detail in tooltip.
-        const shortMsg = fullMsg.length > 48 ? fullMsg.slice(0, 45) + "…" : fullMsg;
         row.className = "tracker-row tracker-row-error";
         row.innerHTML = `
           <td><span class="chip-symbol">${sym}</span></td>
@@ -423,7 +439,8 @@ document.addEventListener("DOMContentLoaded", () => {
             <button type="button" class="tracker-dismiss" data-symbol="${sym}" aria-label="Dismiss ${sym}">✕</button>
           </td>`;
         const errPill = row.querySelector(".error-pill");
-        errPill.textContent = `✕ ${shortMsg}`;
+        // Leave full text in the DOM so screen readers and copy keep it; CSS ellipsis truncates visually.
+        errPill.textContent = `✕ ${fullMsg}`;
         errPill.setAttribute("title", fullMsg);
       }
 
