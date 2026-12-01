@@ -389,8 +389,8 @@ class TestModernWebGuidance:
         assert "<search>" in index_html
         assert 'autocorrect="off"' in index_html
         assert 'id="marquee-pause-btn"' in index_html
-        assert 'aria-pressed' not in index_html
-        assert 'app.js?v=' in index_html
+        assert "aria-pressed" not in index_html
+        assert "app.js?v=" in index_html
         assert re.search(r'<script src="[^"]*app\.js[^"]*" defer>', index_html)
 
         with anon_client.session_transaction() as sess:
