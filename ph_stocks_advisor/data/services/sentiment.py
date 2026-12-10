@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import logging
 
-from ph_stocks_advisor.data.models import BSPKeyRates, SentimentInfo
+from ph_stocks_advisor.data.models import BSPKeyRates, SentimentInfo, normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ def fetch_sentiment_info(symbol: str) -> SentimentInfo:
     rates, inflation, and USD/PHP reference rate), and Tavily searches for
     global events and PH bond-yield context.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     sector, is_reit = _fetch_profile_context(symbol)
     global_news = _fetch_global_events_news(symbol)
     official_bsp = _fetch_official_bsp_rates()

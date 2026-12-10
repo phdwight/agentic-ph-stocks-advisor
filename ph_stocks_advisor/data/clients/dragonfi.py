@@ -18,6 +18,8 @@ from typing import Any
 
 import requests
 
+from ph_stocks_advisor.data.models import normalize_symbol
+
 logger = logging.getLogger(__name__)
 
 
@@ -105,7 +107,7 @@ def validate_pse_symbol(symbol: str) -> str:
     Raises:
         SymbolNotFoundError: if the symbol is not found.
     """
-    clean = symbol.upper().replace(".PS", "")
+    clean = normalize_symbol(symbol)
     all_codes = _fetch_all_stock_codes()
 
     if clean in all_codes:

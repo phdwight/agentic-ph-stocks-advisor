@@ -14,7 +14,7 @@ from ph_stocks_advisor.data.clients.dragonfi import (
     fetch_security_valuation,
     fetch_stock_profile,
 )
-from ph_stocks_advisor.data.models import FairValueEstimate
+from ph_stocks_advisor.data.models import FairValueEstimate, normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ def fetch_fair_value(symbol: str) -> FairValueEstimate:
     Source: DragonFi valuation + metrics. Returns a minimal object when
     data is unavailable.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     profile = fetch_stock_profile(symbol)
     valuation = fetch_security_valuation(symbol)
 

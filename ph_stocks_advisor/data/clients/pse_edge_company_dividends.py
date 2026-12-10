@@ -28,7 +28,7 @@ import re
 
 import requests
 
-from ph_stocks_advisor.data.models import DividendAnnouncement
+from ph_stocks_advisor.data.models import DividendAnnouncement, normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +178,7 @@ def fetch_company_dividend_announcements(
     list[DividendAnnouncement]
         Announcements newest-first.  Empty list on any error.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
 
     cmpy_id = _resolve_cmpy_id(symbol)
     if not cmpy_id:

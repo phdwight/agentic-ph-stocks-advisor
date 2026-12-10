@@ -19,90 +19,14 @@ from ph_stocks_advisor.infra.repository import (
     UserRecord,
     WebAuthnCredentialRecord,
 )
-
-_CREATE_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS reports (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    symbol          TEXT    NOT NULL,
-    verdict         TEXT    NOT NULL,
-    summary         TEXT    NOT NULL,
-    price_section   TEXT    NOT NULL DEFAULT '',
-    dividend_section TEXT   NOT NULL DEFAULT '',
-    movement_section TEXT   NOT NULL DEFAULT '',
-    valuation_section TEXT  NOT NULL DEFAULT '',
-    controversy_section TEXT NOT NULL DEFAULT '',
-    sentiment_section TEXT NOT NULL DEFAULT '',
-    score           INTEGER,
-    movement_monthly_prices TEXT NOT NULL DEFAULT '[]',
-    created_at      TEXT    NOT NULL
-);
-"""
-
-_CREATE_INDEX_SQL = """
-CREATE INDEX IF NOT EXISTS idx_reports_symbol_created
-ON reports (symbol, created_at DESC);
-"""
-
-_CREATE_USER_SYMBOLS_SQL = """
-CREATE TABLE IF NOT EXISTS user_symbols (
-    user_id    TEXT NOT NULL,
-    symbol     TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, symbol)
-);
-"""
-
-_CREATE_USERS_SQL = """
-CREATE TABLE IF NOT EXISTS users (
-    oid           TEXT PRIMARY KEY,
-    name          TEXT NOT NULL DEFAULT '',
-    email         TEXT NOT NULL DEFAULT '',
-    provider      TEXT NOT NULL DEFAULT '',
-    user_type     INTEGER NOT NULL DEFAULT 0,
-    created_at    TEXT NOT NULL,
-    last_login_at TEXT NOT NULL
-);
-"""
-
-_CREATE_WEBAUTHN_SQL = """
-CREATE TABLE IF NOT EXISTS webauthn_credentials (
-    credential_id TEXT PRIMARY KEY,
-    user_oid      TEXT NOT NULL,
-    public_key    TEXT NOT NULL,
-    sign_count    INTEGER NOT NULL DEFAULT 0,
-    transports    TEXT NOT NULL DEFAULT '',
-    aaguid        TEXT,
-    nickname      TEXT,
-    created_at    TEXT NOT NULL,
-    last_used_at  TEXT
-);
-"""
-
-_CREATE_WEBAUTHN_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_oid);"
-
-_CREATE_HOLDINGS_SQL = """
-CREATE TABLE IF NOT EXISTS holdings (
-    user_id    TEXT    NOT NULL,
-    symbol     TEXT    NOT NULL,
-    shares     REAL    NOT NULL,
-    avg_cost   REAL    NOT NULL,
-    updated_at TEXT    NOT NULL,
-    PRIMARY KEY (user_id, symbol)
-);
-"""
-
-_CREATE_PORTFOLIO_REPORTS_SQL = """
-CREATE TABLE IF NOT EXISTS portfolio_reports (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id         TEXT    NOT NULL,
-    symbol          TEXT    NOT NULL,
-    shares          REAL    NOT NULL,
-    avg_cost        REAL    NOT NULL,
-    analysis        TEXT    NOT NULL,
-    base_report_id  INTEGER,
-    created_at      TEXT    NOT NULL
-);
-"""
+from ph_stocks_advisor.infra.repository_mappers import (
+    row_to_credential,
+    row_to_holding,
+    row_to_portfolio_report,
+    row_to_report,
+    row_to_user,
+)
+from ph_stocks_advisor.infra.repository_schema import initialize_sqlite_schema
 
 
 class SQLiteReportRepository(AbstractReportRepository):
@@ -130,32 +54,7 @@ class SQLiteReportRepository(AbstractReportRepository):
         return conn
 
     def initialize(self) -> None:
-        conn = self._get_conn()
-        conn.execute(_CREATE_TABLE_SQL)
-        conn.execute(_CREATE_INDEX_SQL)
-        conn.execute(_CREATE_USER_SYMBOLS_SQL)
-        conn.execute(_CREATE_USERS_SQL)
-        conn.execute(_CREATE_WEBAUTHN_SQL)
-        conn.execute(_CREATE_WEBAUTHN_INDEX_SQL)
-        conn.execute(_CREATE_HOLDINGS_SQL)
-        conn.execute(_CREATE_PORTFOLIO_REPORTS_SQL)
-        # Idempotent migration: add the verdict-score column to reports
-        # created before scoring existed (SQLite has no ADD COLUMN IF NOT
-        # EXISTS, so probe the schema first).
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(reports)")}
-        if "score" not in cols:
-            conn.execute("ALTER TABLE reports ADD COLUMN score INTEGER")
-        if "movement_monthly_prices" not in cols:
-            conn.execute("ALTER TABLE reports ADD COLUMN movement_monthly_prices TEXT NOT NULL DEFAULT '[]'")
-
-        # Idempotent migration: sign-up consent columns for users created
-        # before the disclaimer had to be accepted.
-        ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
-        if "disclaimer_version" not in ucols:
-            conn.execute("ALTER TABLE users ADD COLUMN disclaimer_version TEXT")
-        if "disclaimer_accepted_at" not in ucols:
-            conn.execute("ALTER TABLE users ADD COLUMN disclaimer_accepted_at TEXT")
-        conn.commit()
+        initialize_sqlite_schema(self._get_conn())
 
     def save(self, record: ReportRecord) -> int:
         conn = self._get_conn()
@@ -301,54 +200,12 @@ class SQLiteReportRepository(AbstractReportRepository):
     def get_user(self, oid: str) -> UserRecord | None:
         conn = self._get_conn()
         row = conn.execute("SELECT * FROM users WHERE oid = ?", (oid,)).fetchone()
-        if row is None:
-            return None
-        return UserRecord(
-            oid=row["oid"],
-            name=row["name"],
-            email=row["email"],
-            provider=row["provider"],
-            user_type=row["user_type"],
-            # NB: `.keys()` is required — sqlite3.Row.__contains__ tests VALUES,
-            # not column names, so `"col" in row` is always False (ruff SIM118
-            # would silently break the read-back here).
-            disclaimer_version=(
-                row["disclaimer_version"] if "disclaimer_version" in row.keys() else None  # noqa: SIM118
-            ),
-            disclaimer_accepted_at=(
-                datetime.fromisoformat(row["disclaimer_accepted_at"])
-                if "disclaimer_accepted_at" in row.keys() and row["disclaimer_accepted_at"]  # noqa: SIM118
-                else None
-            ),
-            created_at=datetime.fromisoformat(row["created_at"]),
-            last_login_at=datetime.fromisoformat(row["last_login_at"]),
-        )
+        return row_to_user(row) if row is not None else None
 
     def get_user_by_email(self, email: str) -> UserRecord | None:
         conn = self._get_conn()
         row = conn.execute("SELECT * FROM users WHERE email = ? LIMIT 1", (email,)).fetchone()
-        if row is None:
-            return None
-        return UserRecord(
-            oid=row["oid"],
-            name=row["name"],
-            email=row["email"],
-            provider=row["provider"],
-            user_type=row["user_type"],
-            # NB: `.keys()` is required — sqlite3.Row.__contains__ tests VALUES,
-            # not column names, so `"col" in row` is always False (ruff SIM118
-            # would silently break the read-back here).
-            disclaimer_version=(
-                row["disclaimer_version"] if "disclaimer_version" in row.keys() else None  # noqa: SIM118
-            ),
-            disclaimer_accepted_at=(
-                datetime.fromisoformat(row["disclaimer_accepted_at"])
-                if "disclaimer_accepted_at" in row.keys() and row["disclaimer_accepted_at"]  # noqa: SIM118
-                else None
-            ),
-            created_at=datetime.fromisoformat(row["created_at"]),
-            last_login_at=datetime.fromisoformat(row["last_login_at"]),
-        )
+        return row_to_user(row) if row is not None else None
 
     # ------------------------------------------------------------------
     # WebAuthn / passkey credentials
@@ -356,17 +213,7 @@ class SQLiteReportRepository(AbstractReportRepository):
 
     @staticmethod
     def _row_to_credential(row: sqlite3.Row) -> WebAuthnCredentialRecord:
-        return WebAuthnCredentialRecord(
-            credential_id=row["credential_id"],
-            user_oid=row["user_oid"],
-            public_key=row["public_key"],
-            sign_count=row["sign_count"],
-            transports=row["transports"].split(",") if row["transports"] else [],
-            aaguid=row["aaguid"],
-            nickname=row["nickname"],
-            created_at=datetime.fromisoformat(row["created_at"]),
-            last_used_at=datetime.fromisoformat(row["last_used_at"]) if row["last_used_at"] else None,
-        )
+        return row_to_credential(row)
 
     def add_webauthn_credential(self, cred: WebAuthnCredentialRecord) -> None:
         conn = self._get_conn()
@@ -425,30 +272,7 @@ class SQLiteReportRepository(AbstractReportRepository):
 
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> ReportRecord:
-        return ReportRecord(
-            id=row["id"],
-            symbol=row["symbol"],
-            verdict=row["verdict"],
-            summary=row["summary"],
-            price_section=row["price_section"],
-            dividend_section=row["dividend_section"],
-            movement_section=row["movement_section"],
-            valuation_section=row["valuation_section"],
-            controversy_section=row["controversy_section"],
-            sentiment_section=(
-                row["sentiment_section"]
-                if "sentiment_section" in row.keys()  # noqa: SIM118
-                else ""
-            ),
-            score=row["score"] if "score" in row.keys() else None,  # noqa: SIM118
-            movement_monthly_prices=(
-                json.loads(row["movement_monthly_prices"])
-                if "movement_monthly_prices" in row.keys()  # noqa: SIM118
-                and row["movement_monthly_prices"]
-                else []
-            ),
-            created_at=datetime.fromisoformat(row["created_at"]),
-        )
+        return row_to_report(row)
 
     # ------------------------------------------------------------------
     # Holdings
@@ -481,15 +305,7 @@ class SQLiteReportRepository(AbstractReportRepository):
             "SELECT * FROM holdings WHERE user_id = ? AND symbol = ?",
             (user_id, symbol.upper()),
         ).fetchone()
-        if row is None:
-            return None
-        return HoldingRecord(
-            user_id=row["user_id"],
-            symbol=row["symbol"],
-            shares=row["shares"],
-            avg_cost=row["avg_cost"],
-            updated_at=datetime.fromisoformat(row["updated_at"]),
-        )
+        return row_to_holding(row) if row is not None else None
 
     def delete_holding(self, user_id: str, symbol: str) -> None:
         conn = self._get_conn()
@@ -505,16 +321,7 @@ class SQLiteReportRepository(AbstractReportRepository):
             "SELECT * FROM holdings WHERE user_id = ? ORDER BY symbol",
             (user_id,),
         ).fetchall()
-        return [
-            HoldingRecord(
-                user_id=r["user_id"],
-                symbol=r["symbol"],
-                shares=r["shares"],
-                avg_cost=r["avg_cost"],
-                updated_at=datetime.fromisoformat(r["updated_at"]),
-            )
-            for r in rows
-        ]
+        return [row_to_holding(r) for r in rows]
 
     # ------------------------------------------------------------------
     # Portfolio reports
@@ -557,15 +364,4 @@ class SQLiteReportRepository(AbstractReportRepository):
             """,
             (user_id, symbol.upper()),
         ).fetchone()
-        if row is None:
-            return None
-        return PortfolioReportRecord(
-            id=row["id"],
-            user_id=row["user_id"],
-            symbol=row["symbol"],
-            shares=row["shares"],
-            avg_cost=row["avg_cost"],
-            analysis=row["analysis"],
-            base_report_id=row["base_report_id"],
-            created_at=datetime.fromisoformat(row["created_at"]),
-        )
+        return row_to_portfolio_report(row) if row is not None else None

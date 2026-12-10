@@ -20,7 +20,7 @@ from ph_stocks_advisor.data.clients.tradingview import (
     fetch_tradingview_snapshot,
     format_tv_performance_summary,
 )
-from ph_stocks_advisor.data.models import PriceMovement, SuspensionInfo, TrendDirection
+from ph_stocks_advisor.data.models import PriceMovement, SuspensionInfo, TrendDirection, normalize_symbol
 from ph_stocks_advisor.data.services.price import detect_price_catalysts
 from ph_stocks_advisor.infra.config import get_settings, get_today
 
@@ -64,7 +64,7 @@ def fetch_price_movement(symbol: str) -> PriceMovement:
     **Primary**: PSE EDGE daily OHLCV (covers all PSE-listed securities).
     **Fallback**: DragonFi 52-week range + TradingView performance.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
 
     # Try PSE EDGE (most reliable for PSE)
     hist = fetch_pse_edge_ohlcv(symbol)

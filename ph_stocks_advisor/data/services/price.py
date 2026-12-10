@@ -10,7 +10,7 @@ import logging
 from typing import Any
 
 from ph_stocks_advisor.data.clients.dragonfi import fetch_stock_profile
-from ph_stocks_advisor.data.models import StockPrice
+from ph_stocks_advisor.data.models import StockPrice, normalize_symbol
 from ph_stocks_advisor.infra.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -105,7 +105,7 @@ def fetch_stock_price(symbol: str) -> StockPrice:
 
     Source: DragonFi API. Returns a minimal object when data is unavailable.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     profile = fetch_stock_profile(symbol)
 
     if profile and profile.get("price"):

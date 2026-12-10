@@ -16,7 +16,7 @@ from ph_stocks_advisor.data.clients.pse_edge import (
     fetch_pse_edge_ohlcv,
     fetch_suspension_info,
 )
-from ph_stocks_advisor.data.models import ControversyInfo, SuspensionInfo
+from ph_stocks_advisor.data.models import ControversyInfo, SuspensionInfo, normalize_symbol
 from ph_stocks_advisor.infra.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ def fetch_controversy_info(symbol: str) -> ControversyInfo:
     trading status / suspension disclosures, and DragonFi for recent news
     headlines.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     hist = _fetch_history(symbol)
     suspension = _fetch_suspension(symbol)
     spikes: list[str] = []

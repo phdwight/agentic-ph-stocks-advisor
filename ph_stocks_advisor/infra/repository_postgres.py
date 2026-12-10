@@ -30,130 +30,16 @@ from ph_stocks_advisor.infra.repository import (
     UserRecord,
     WebAuthnCredentialRecord,
 )
+from ph_stocks_advisor.infra.repository_mappers import (
+    row_to_credential,
+    row_to_holding,
+    row_to_portfolio_report,
+    row_to_report,
+    row_to_user,
+)
+from ph_stocks_advisor.infra.repository_schema import initialize_postgres_schema
 
 logger = logging.getLogger(__name__)
-
-# Advisory-lock key guarding schema creation (see ``initialize``).  Any
-# stable arbitrary bigint works; it only has to be the same in every
-# process that initialises this database.
-_INIT_LOCK_KEY = 0x7048_5341  # "PHSA"
-
-_CREATE_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS reports (
-    id                  SERIAL PRIMARY KEY,
-    symbol              VARCHAR(20) NOT NULL,
-    verdict             VARCHAR(20) NOT NULL,
-    summary             TEXT        NOT NULL,
-    price_section       TEXT        NOT NULL DEFAULT '',
-    dividend_section    TEXT        NOT NULL DEFAULT '',
-    movement_section    TEXT        NOT NULL DEFAULT '',
-    valuation_section   TEXT        NOT NULL DEFAULT '',
-    controversy_section TEXT        NOT NULL DEFAULT '',
-    sentiment_section   TEXT        NOT NULL DEFAULT '',
-    score               INTEGER,
-    movement_monthly_prices TEXT    NOT NULL DEFAULT '[]',
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-"""
-
-_CREATE_INDEX_SQL = """
-CREATE INDEX IF NOT EXISTS idx_reports_symbol_created
-ON reports (symbol, created_at DESC);
-"""
-
-_CREATE_USER_SYMBOLS_SQL = """
-CREATE TABLE IF NOT EXISTS user_symbols (
-    user_id    VARCHAR(320) NOT NULL,
-    symbol     VARCHAR(20)  NOT NULL,
-    created_at TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (user_id, symbol)
-);
-"""
-
-_CREATE_USERS_SQL = """
-CREATE TABLE IF NOT EXISTS users (
-    oid           VARCHAR(320) PRIMARY KEY,
-    name          VARCHAR(320) NOT NULL DEFAULT '',
-    email         VARCHAR(320) NOT NULL DEFAULT '',
-    provider      VARCHAR(20)  NOT NULL DEFAULT '',
-    user_type     INTEGER      NOT NULL DEFAULT 0,
-    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    last_login_at TIMESTAMPTZ  NOT NULL DEFAULT NOW()
-);
-"""
-
-_CREATE_WEBAUTHN_SQL = """
-CREATE TABLE IF NOT EXISTS webauthn_credentials (
-    credential_id TEXT PRIMARY KEY,
-    user_oid      VARCHAR(320) NOT NULL,
-    public_key    TEXT         NOT NULL,
-    sign_count    BIGINT       NOT NULL DEFAULT 0,
-    transports    TEXT         NOT NULL DEFAULT '',
-    aaguid        TEXT,
-    nickname      TEXT,
-    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    last_used_at  TIMESTAMPTZ
-);
-CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_oid);
-"""
-
-# ── Schema migrations (idempotent) ──────────────────────────────────────────
-_MIGRATIONS_SQL = [
-    # Verdict score (0-100 avoid->buy scale) for reports created pre-scoring
-    """
-    ALTER TABLE reports
-        ADD COLUMN IF NOT EXISTS score INTEGER;
-    """,
-    # Added in v2 — user_type column for NORMAL(0)/ELEVATED(1) privileges
-    """
-    ALTER TABLE users
-        ADD COLUMN IF NOT EXISTS user_type INTEGER NOT NULL DEFAULT 0;
-    """,
-    # Added in v4 — sign-up consent: which disclaimer version was accepted, when
-    """
-    ALTER TABLE users
-        ADD COLUMN IF NOT EXISTS disclaimer_version VARCHAR(32),
-        ADD COLUMN IF NOT EXISTS disclaimer_accepted_at TIMESTAMPTZ;
-    """,
-    # Added in v3 — holdings table for elevated-user stock positions
-    """
-    CREATE TABLE IF NOT EXISTS holdings (
-        user_id    VARCHAR(320) NOT NULL,
-        symbol     VARCHAR(20)  NOT NULL,
-        shares     DOUBLE PRECISION NOT NULL,
-        avg_cost   DOUBLE PRECISION NOT NULL,
-        updated_at TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-        PRIMARY KEY (user_id, symbol)
-    );
-    """,
-    # Added in v3 — portfolio_reports for user-private portfolio-aware analyses
-    """
-    CREATE TABLE IF NOT EXISTS portfolio_reports (
-        id              SERIAL PRIMARY KEY,
-        user_id         VARCHAR(320) NOT NULL,
-        symbol          VARCHAR(20)  NOT NULL,
-        shares          DOUBLE PRECISION NOT NULL,
-        avg_cost        DOUBLE PRECISION NOT NULL,
-        analysis        TEXT         NOT NULL,
-        base_report_id  INTEGER,
-        created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
-    );
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_portfolio_reports_user_symbol
-    ON portfolio_reports (user_id, symbol, created_at DESC);
-    """,
-    # Added in v4 — sentiment_section for global-events / macro-risk analysis
-    """
-    ALTER TABLE reports
-        ADD COLUMN IF NOT EXISTS sentiment_section TEXT NOT NULL DEFAULT '';
-    """,
-    # 1-year daily close snapshot for the trend line (captured at run time)
-    """
-    ALTER TABLE reports
-        ADD COLUMN IF NOT EXISTS movement_monthly_prices TEXT NOT NULL DEFAULT '[]';
-    """,
-]
 
 
 class PostgresReportRepository(AbstractReportRepository):
@@ -276,25 +162,7 @@ class PostgresReportRepository(AbstractReportRepository):
 
     def initialize(self) -> None:
         with self._conn() as conn:
-            with conn.cursor() as cur:
-                # CREATE TABLE IF NOT EXISTS is *not* atomic against
-                # concurrent creation: two sessions can both observe the
-                # table as absent and then collide on pg_class's unique
-                # index ("duplicate key value violates unique constraint
-                # pg_class_relname_nsp_index").  Gunicorn boots several
-                # workers simultaneously and each initialises the schema,
-                # so serialise the whole DDL block behind an advisory
-                # lock.  It is transaction-scoped: the commit below
-                # releases it, and a rollback releases it too.
-                cur.execute("SELECT pg_advisory_xact_lock(%s)", (_INIT_LOCK_KEY,))
-                cur.execute(_CREATE_TABLE_SQL)
-                cur.execute(_CREATE_INDEX_SQL)
-                cur.execute(_CREATE_USER_SYMBOLS_SQL)
-                cur.execute(_CREATE_USERS_SQL)
-                cur.execute(_CREATE_WEBAUTHN_SQL)
-                for migration in _MIGRATIONS_SQL:
-                    cur.execute(migration)
-            conn.commit()
+            initialize_postgres_schema(conn)
 
     def save(self, record: ReportRecord) -> int:
         with self._conn() as conn:
@@ -453,38 +321,14 @@ class PostgresReportRepository(AbstractReportRepository):
             with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
                 cur.execute("SELECT * FROM users WHERE oid = %s", (oid,))
                 row = cur.fetchone()
-            if row is None:
-                return None
-            return UserRecord(
-                oid=row["oid"],
-                name=row["name"],
-                email=row["email"],
-                provider=row["provider"],
-                user_type=row["user_type"],
-                disclaimer_version=row.get("disclaimer_version"),
-                disclaimer_accepted_at=row.get("disclaimer_accepted_at"),
-                created_at=row["created_at"],
-                last_login_at=row["last_login_at"],
-            )
+            return row_to_user(row) if row is not None else None
 
     def get_user_by_email(self, email: str) -> UserRecord | None:
         with self._conn() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
                 cur.execute("SELECT * FROM users WHERE email = %s LIMIT 1", (email,))
                 row = cur.fetchone()
-            if row is None:
-                return None
-            return UserRecord(
-                oid=row["oid"],
-                name=row["name"],
-                email=row["email"],
-                provider=row["provider"],
-                user_type=row["user_type"],
-                disclaimer_version=row.get("disclaimer_version"),
-                disclaimer_accepted_at=row.get("disclaimer_accepted_at"),
-                created_at=row["created_at"],
-                last_login_at=row["last_login_at"],
-            )
+            return row_to_user(row) if row is not None else None
 
     # ------------------------------------------------------------------
     # WebAuthn / passkey credentials
@@ -492,17 +336,7 @@ class PostgresReportRepository(AbstractReportRepository):
 
     @staticmethod
     def _row_to_credential(row) -> WebAuthnCredentialRecord:
-        return WebAuthnCredentialRecord(
-            credential_id=row["credential_id"],
-            user_oid=row["user_oid"],
-            public_key=row["public_key"],
-            sign_count=row["sign_count"],
-            transports=row["transports"].split(",") if row["transports"] else [],
-            aaguid=row["aaguid"],
-            nickname=row["nickname"],
-            created_at=row["created_at"],
-            last_used_at=row["last_used_at"],
-        )
+        return row_to_credential(row)
 
     def add_webauthn_credential(self, cred: WebAuthnCredentialRecord) -> None:
         with self._conn() as conn:
@@ -568,25 +402,7 @@ class PostgresReportRepository(AbstractReportRepository):
 
     @staticmethod
     def _row_to_record(row) -> ReportRecord:
-        return ReportRecord(
-            id=row["id"],
-            symbol=row["symbol"],
-            verdict=row["verdict"],
-            summary=row["summary"],
-            price_section=row["price_section"],
-            dividend_section=row["dividend_section"],
-            movement_section=row["movement_section"],
-            valuation_section=row["valuation_section"],
-            controversy_section=row["controversy_section"],
-            sentiment_section=row.get("sentiment_section", "") if hasattr(row, "get") else "",
-            score=row.get("score") if hasattr(row, "get") else None,
-            movement_monthly_prices=(
-                json.loads(row["movement_monthly_prices"])
-                if hasattr(row, "get") and row.get("movement_monthly_prices")
-                else []
-            ),
-            created_at=row["created_at"],
-        )
+        return row_to_report(row)
 
     # ------------------------------------------------------------------
     # Holdings
@@ -622,15 +438,7 @@ class PostgresReportRepository(AbstractReportRepository):
                     (user_id, symbol.upper()),
                 )
                 row = cur.fetchone()
-            if row is None:
-                return None
-            return HoldingRecord(
-                user_id=row["user_id"],
-                symbol=row["symbol"],
-                shares=row["shares"],
-                avg_cost=row["avg_cost"],
-                updated_at=row["updated_at"],
-            )
+            return row_to_holding(row) if row is not None else None
 
     def delete_holding(self, user_id: str, symbol: str) -> None:
         with self._conn() as conn:
@@ -649,16 +457,7 @@ class PostgresReportRepository(AbstractReportRepository):
                     (user_id,),
                 )
                 rows = cur.fetchall()
-            return [
-                HoldingRecord(
-                    user_id=r["user_id"],
-                    symbol=r["symbol"],
-                    shares=r["shares"],
-                    avg_cost=r["avg_cost"],
-                    updated_at=r["updated_at"],
-                )
-                for r in rows
-            ]
+            return [row_to_holding(r) for r in rows]
 
     # ------------------------------------------------------------------
     # Portfolio reports
@@ -707,15 +506,4 @@ class PostgresReportRepository(AbstractReportRepository):
                     (user_id, symbol.upper()),
                 )
                 row = cur.fetchone()
-            if row is None:
-                return None
-            return PortfolioReportRecord(
-                id=row["id"],
-                user_id=row["user_id"],
-                symbol=row["symbol"],
-                shares=row["shares"],
-                avg_cost=row["avg_cost"],
-                analysis=row["analysis"],
-                base_report_id=row["base_report_id"],
-                created_at=row["created_at"],
-            )
+            return row_to_portfolio_report(row) if row is not None else None

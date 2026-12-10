@@ -12,6 +12,16 @@ from enum import Enum
 from pydantic import BaseModel, Field
 
 # ---------------------------------------------------------------------------
+# Symbol helpers
+# ---------------------------------------------------------------------------
+
+
+def normalize_symbol(symbol: str | None) -> str:
+    """Normalize a PSE ticker symbol (trim, uppercase, strip ``.PS`` suffix)."""
+    return (symbol or "").strip().upper().removesuffix(".PS")
+
+
+# ---------------------------------------------------------------------------
 # Enumerations
 # ---------------------------------------------------------------------------
 

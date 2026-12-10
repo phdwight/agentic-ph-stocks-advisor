@@ -43,6 +43,7 @@
   let loginStage = "email";
   let loginNew = false; // code-stage email has no account yet → name + consent
   let loginEmail = ""; // the (normalised) address the sign-in code went to
+  let sendSeq = 0; // cancels stale optimistic code-stage transitions on mode switch
 
   const csrf = () =>
     document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
@@ -327,22 +328,38 @@
     if (codeTailEl) codeTailEl.textContent = tail;
   }
 
-  function enterCodeStage(email) {
+  function enterCodeStage(email, opts) {
     regStage = "code";
-    setCodeHint("We emailed a 6-digit code to", email, "Enter it below to confirm your email.");
+    const pending = !!(opts && opts.pending);
+    if (pending) {
+      setCodeHint(
+        "Sending a 6-digit code to",
+        email,
+        "We're emailing your code now — enter it below as soon as it arrives."
+      );
+    } else {
+      setCodeHint("We emailed a 6-digit code to", email, "Enter it below to confirm your email.");
+    }
     if (codeBlock) codeBlock.style.display = "";
     // The form step is done — hide it so the code has the user's focus.
     // Email stays visible (and typable: editing it just means the code
     // won't match, and the server rejects a mismatched email anyway).
     nameInput.style.display = "none";
+    if (resendBtn) resendBtn.disabled = pending;
     syncConsentState();
     if (codeInput) codeInput.focus();
+  }
+
+  function confirmCodeStage(email) {
+    setCodeHint("We emailed a 6-digit code to", email, "Enter it below to confirm your email.");
+    if (resendBtn) resendBtn.disabled = false;
   }
 
   function leaveCodeStage() {
     regStage = "form";
     if (codeBlock) codeBlock.style.display = "none";
     if (codeInput) codeInput.value = "";
+    if (resendBtn) resendBtn.disabled = false;
     syncConsentState();
   }
 
@@ -392,17 +409,35 @@
     emailInput.setAttribute("aria-invalid", "false");
     const name = (nameInput.value || "").trim();
 
-    // Registration step 1: no ceremony yet — just get the code emailed.
+    // Registration step 1: optimistically advance to the 6-digit code stage
+    // while the code emails, rolling back to the form on failure.
     if (mode === "register" && regStage === "form") {
       if (!webauthnOK) {
         showError(NO_WEBAUTHN_MSG);
         return;
       }
+      const seq = ++sendSeq;
+      enterCodeStage(email, { pending: true });
       busy(true, "Sending code…");
+      let ok = false;
       try {
-        if (await sendCode(email)) enterCodeStage(email);
+        ok = await sendCode(email);
+      } catch {
+        if (seq === sendSeq && mode === "register") {
+          showError("Couldn't send the code. Check your connection and try again.");
+        }
       } finally {
-        busy(false);
+        if (seq === sendSeq && mode === "register") {
+          if (ok) {
+            confirmCodeStage(email);
+          } else {
+            leaveCodeStage();
+            nameInput.style.display = "";
+            syncConsentState();
+            emailInput.focus();
+          }
+          busy(false);
+        }
       }
       return;
     }
@@ -441,9 +476,20 @@
       }
       const data = await resp.json().catch(() => ({}));
       if (resp.ok && data.ok) {
+        const dest = data.redirect || "/";
         redirecting = true;
         busy(true, "Redirecting…");
-        window.location.href = data.redirect || "/";
+        if (window.OptimisticNav) {
+          const transition = window.OptimisticNav.begin(dest);
+          if (transition) {
+            const ok = await transition.commit();
+            if (!ok) redirecting = false;
+          } else {
+            window.location.href = dest;
+          }
+        } else {
+          window.location.href = dest;
+        }
         return;
       }
       // The account gained a passkey since the code went out — step back
@@ -530,6 +576,7 @@
 
   registerToggle.addEventListener("click", () => {
     // Switching modes always restarts either flow at step 1.
+    sendSeq += 1;
     leaveCodeStage();
     leaveLoginCodeStage();
     if (mode === "login") {
@@ -562,6 +609,8 @@
           }, 5000);
           return;
         }
+      } catch {
+        showError("Couldn't send the code. Check your connection and try again.");
       } finally {
         resendBtn.classList.remove("is-busy");
         if (resendBtn.disabled && resendBtn.textContent.indexOf("sent") === -1) {

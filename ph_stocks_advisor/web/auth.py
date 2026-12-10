@@ -26,6 +26,7 @@ import msal
 import requests as http_requests
 from flask import (
     Blueprint,
+    jsonify,
     make_response,
     redirect,
     render_template,
@@ -148,6 +149,25 @@ def login_required(f: Callable) -> Callable:
     return decorated
 
 
+def is_elevated_user(user: dict[str, Any] | None) -> bool:
+    """Return True when *user* holds ``UserType.ELEVATED`` privileges."""
+    from ph_stocks_advisor.infra.repository import UserType
+
+    return bool(user and user.get("user_type", 0) == UserType.ELEVATED)
+
+
+def elevated_required(f: Callable) -> Callable:
+    """Decorator that restricts JSON API routes to ``UserType.ELEVATED`` users."""
+
+    @wraps(f)
+    def decorated(*args: Any, **kwargs: Any) -> Any:
+        if not is_elevated_user(get_current_user()):
+            return jsonify({"error": "Elevated access required"}), 403
+        return f(*args, **kwargs)
+
+    return decorated
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -159,12 +179,14 @@ def login():
     settings = get_settings()
     if not settings.auth_enabled:
         return redirect(url_for("index"))
+    is_optimistic_preflight = request.headers.get("X-Optimistic-Nav") == "1"
+    login_prompt = session.get("login_prompt") if is_optimistic_preflight else session.pop("login_prompt", None)
     return render_template(
         "login.html",
         entra_enabled=settings.entra_enabled,
         google_enabled=settings.google_enabled,
         passkey_enabled=settings.passkey_enabled,
-        login_prompt=session.pop("login_prompt", None),
+        login_prompt=login_prompt,
     )
 
 

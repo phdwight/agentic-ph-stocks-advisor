@@ -120,3 +120,31 @@
     </div>
   </div>
 </template>
+
+<template data-skeleton-view="login" data-skeleton-body-class="">
+  <div class="login-page skeleton-view">
+    <div class="login-card">
+      <div class="login-header">
+        <span class="sk sk-login-title"></span>
+        <span class="sk sk-line sk-w-80 sk-center"></span>
+      </div>
+      <div class="passkey-form">
+        <span class="sk sk-input"></span>
+        <span class="sk sk-submit"></span>
+        <span class="sk sk-line sk-w-60 sk-center"></span>
+      </div>
+      <div class="login-divider"><span>or</span></div>
+      <div class="login-buttons">
+        <span class="sk sk-submit"></span>
+        <span class="sk sk-submit"></span>
+      </div>
+      <div class="login-hint">
+        <div class="sk-stack">
+          {% for w in ['', 'sk-w-90', 'sk-w-60'] %}
+          <span class="sk sk-line {{ w }}"></span>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

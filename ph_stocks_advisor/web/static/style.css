@@ -3329,6 +3329,13 @@ dialog.modal-dialog[open] {
 
 .passkey-btn.is-disabled,
 .signin-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.signin-btn.is-disabled { opacity: 0.5; pointer-events: none; cursor: not-allowed; }
+.signin-btn.is-busy { opacity: 0.92; pointer-events: none; cursor: progress; }
+.signin-btn.is-busy > svg { display: none; }
+.signin-btn-spinner {
+  --spinner-color: var(--accent);
+  --track-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
 .passkey-btn.is-busy,
 .passkey-btn.is-busy:disabled { opacity: 0.92; cursor: progress; }
 .passkey-btn.is-busy > svg { display: none; }
@@ -3870,6 +3877,10 @@ progress.loading-spinner.inline-spinner:indeterminate {
 .hero .sk-heading { margin-bottom: 0.9rem; }
 .sk-search  { height: 3.25rem; margin-top: 1.75rem; border-radius: var(--radius-lg); }
 .hero-badges .sk-pill { display: inline-block; }
+.skeleton-view .login-header { display: flex; flex-direction: column; align-items: center; margin-bottom: 1.5rem; }
+.sk-login-title { height: 1.75rem; width: 65%; margin: 0 auto 0.65rem; border-radius: 8px; }
+.sk-input       { height: 2.85rem; border-radius: var(--radius-sm); }
+.sk-submit      { height: 2.75rem; border-radius: var(--radius-sm); }
 
 @keyframes sk-shimmer {
   0%   { background-position: 100% 0; }

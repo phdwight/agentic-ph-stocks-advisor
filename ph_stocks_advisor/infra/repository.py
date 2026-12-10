@@ -10,6 +10,7 @@ from __future__ import annotations
 import abc
 from datetime import UTC, datetime
 from enum import IntEnum
+from typing import Protocol, runtime_checkable
 
 from ph_stocks_advisor.data.models import FinalReport
 
@@ -221,12 +222,68 @@ class ReportRecord:
         )
 
 
-class AbstractReportRepository(abc.ABC):
-    """
-    Interface that all report repositories must implement.
+@runtime_checkable
+class ReportStore(Protocol):
+    """Persistence contract for equity reports and per-user symbol history."""
 
-    Follows the Interface Segregation Principle — only the operations
-    callers actually need are declared here.
+    def save(self, record: ReportRecord) -> int: ...
+    def get_by_id(self, record_id: int) -> ReportRecord | None: ...
+    def get_latest_by_symbol(self, symbol: str) -> ReportRecord | None: ...
+    def list_by_symbol(self, symbol: str, limit: int = 10) -> list[ReportRecord]: ...
+    def list_recent_symbols(self, limit: int = 50) -> list[ReportRecord]: ...
+    def add_user_symbol(self, user_id: str, symbol: str) -> None: ...
+    def list_user_symbols(self, user_id: str, limit: int = 50) -> list[ReportRecord]: ...
+
+
+@runtime_checkable
+class UserStore(Protocol):
+    """Persistence contract for authenticated user profiles and consent records."""
+
+    def save_user(self, user: UserRecord) -> None: ...
+    def get_user(self, oid: str) -> UserRecord | None: ...
+    def get_user_by_email(self, email: str) -> UserRecord | None: ...
+
+
+@runtime_checkable
+class CredentialStore(Protocol):
+    """Persistence contract for WebAuthn / passkey credentials."""
+
+    def add_webauthn_credential(self, cred: WebAuthnCredentialRecord) -> None: ...
+    def get_webauthn_credential(self, credential_id: str) -> WebAuthnCredentialRecord | None: ...
+    def list_webauthn_credentials(self, user_oid: str) -> list[WebAuthnCredentialRecord]: ...
+    def update_webauthn_sign_count(self, credential_id: str, sign_count: int) -> None: ...
+    def delete_webauthn_credential(self, credential_id: str, user_oid: str) -> None: ...
+
+
+@runtime_checkable
+class HoldingStore(Protocol):
+    """Persistence contract for user stock holdings."""
+
+    def save_holding(self, holding: HoldingRecord) -> None: ...
+    def get_holding(self, user_id: str, symbol: str) -> HoldingRecord | None: ...
+    def delete_holding(self, user_id: str, symbol: str) -> None: ...
+    def list_holdings(self, user_id: str) -> list[HoldingRecord]: ...
+
+
+@runtime_checkable
+class PortfolioStore(Protocol):
+    """Persistence contract for user-private portfolio-aware reports."""
+
+    def save_portfolio_report(self, record: PortfolioReportRecord) -> int: ...
+    def get_portfolio_report(
+        self,
+        user_id: str,
+        symbol: str,
+    ) -> PortfolioReportRecord | None: ...
+
+
+class AbstractReportRepository(abc.ABC):
+    """Unified backend interface satisfied by concrete DB repositories.
+
+    Consumers that only touch one domain may type-hint against the
+    narrower :class:`ReportStore`, :class:`UserStore`,
+    :class:`CredentialStore`, :class:`HoldingStore`, or
+    :class:`PortfolioStore` protocols above.
     """
 
     @abc.abstractmethod

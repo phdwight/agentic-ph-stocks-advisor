@@ -47,6 +47,7 @@ from ph_stocks_advisor.data.models import (
     SentimentInfo,
     StockPrice,
     ValuationAnalysis,
+    normalize_symbol,
 )
 from ph_stocks_advisor.data.tools import SymbolNotFoundError, validate_symbol
 from ph_stocks_advisor.infra.llm_errors import friendly_llm_error
@@ -519,7 +520,7 @@ def run_analysis(
     dict
         The final state dict containing all analyses and the final report.
     """
-    normalized_symbol = symbol.upper().replace(".PS", "")
+    normalized_symbol = normalize_symbol(symbol)
     graph = _build_graph_impl(llm=llm, mini_llm=mini_llm, task_id=task_id)
     initial_state: GraphState = {"symbol": normalized_symbol}
     invoke_config: RunnableConfig = build_langfuse_config(  # type: ignore[assignment]

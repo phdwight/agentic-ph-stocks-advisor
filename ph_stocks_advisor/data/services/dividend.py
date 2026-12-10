@@ -20,7 +20,7 @@ from ph_stocks_advisor.data.clients.pse_edge_company_dividends import (
 from ph_stocks_advisor.data.clients.pse_edge_dividends import (
     fetch_recent_dividend_declarations,
 )
-from ph_stocks_advisor.data.models import DividendInfo
+from ph_stocks_advisor.data.models import DividendInfo, normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +90,7 @@ def fetch_dividend_info(symbol: str) -> DividendInfo:
     - ``net_income_trend`` / ``revenue_trend`` / ``free_cash_flow_trend`` — multi-year
     - ``dividend_sustainability_note`` — auto-generated note about sustainability
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     profile = fetch_stock_profile(symbol)
 
     div_yield_raw = float(profile.get("dividendYield", 0) or 0) if profile else 0.0
