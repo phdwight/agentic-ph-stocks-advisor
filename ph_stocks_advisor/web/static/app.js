@@ -537,14 +537,23 @@ document.addEventListener("DOMContentLoaded", () => {
       });
 
       if (resp.redirected && resp.url.includes("/auth/login")) {
-        window.location.href = resp.url;
+        if (window.OptimisticNav) {
+          await window.OptimisticNav.navigate(resp.url);
+        } else {
+          window.location.href = resp.url;
+        }
         return;
       }
 
       const data = await resp.json();
 
       if (resp.status === 401 || data.status === "login_required" || data.login_url) {
-        window.location.href = data.login_url || "/auth/login";
+        const loginUrl = data.login_url || "/auth/login";
+        if (window.OptimisticNav) {
+          await window.OptimisticNav.navigate(loginUrl);
+        } else {
+          window.location.href = loginUrl;
+        }
         return;
       }
 

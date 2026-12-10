@@ -20,7 +20,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from ph_stocks_advisor.data.models import FinalReport
+from ph_stocks_advisor.data.models import FinalReport, normalize_symbol
 from ph_stocks_advisor.export import FORMATTER_REGISTRY, get_formatter
 from ph_stocks_advisor.export.formatter import DATA_SOURCES, DISCLAIMER
 from ph_stocks_advisor.graph.workflow import run_analysis
@@ -72,7 +72,7 @@ def _parse_args() -> argparse.Namespace:
 
 def _analyse_single(symbol: str, requested_formats: list[str], output_path: str | None) -> bool:
     """Run analysis for one symbol. Returns True on success."""
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     print(f"\n🔍 Analysing {symbol} — this may take a minute …\n")
 
     try:

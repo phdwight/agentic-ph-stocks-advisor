@@ -24,7 +24,7 @@ from typing import Any
 import pandas as pd
 import requests
 
-from ph_stocks_advisor.data.models import SuspensionInfo
+from ph_stocks_advisor.data.models import SuspensionInfo, normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ def symbol_exists(symbol: str) -> bool | None:
     ``None`` as "unknown", never as "not listed". Used as the validation
     fallback when DragonFi is down (e.g. its 2026-07-23 HTTP 515 outage).
     """
-    clean = symbol.upper().replace(".PS", "")
+    clean = normalize_symbol(symbol)
     try:
         resp = requests.get(
             f"{_base_url()}/autoComplete/searchCompanyNameSymbol.ax",
@@ -137,7 +137,7 @@ def is_reit_from_edge(symbol: str) -> bool | None:
     that as "unknown", never as "not a REIT". This is registry DATA, not an
     LLM inference, so the never-infer-REIT-status contract holds.
     """
-    clean = symbol.upper().replace(".PS", "")
+    clean = normalize_symbol(symbol)
     cached = _IS_REIT_CACHE.get(clean)
     if cached is not None:
         return cached
@@ -239,7 +239,7 @@ def fetch_trading_status(symbol: str) -> str:
     Returns ``"Open"`` on network/lookup failure so transient errors never
     falsely flag a stock as suspended.
     """
-    clean = symbol.upper().replace(".PS", "")
+    clean = normalize_symbol(symbol)
     cmpy_id = _resolve_cmpy_id(clean)
     if not cmpy_id:
         return "Open"
@@ -269,7 +269,7 @@ def fetch_suspension_info(symbol: str) -> SuspensionInfo:
     execution date/time, lifting date/time, and disclosure notice number, and
     fetches the linked PSE notice to extract the official regulatory reason.
     """
-    clean = symbol.upper().replace(".PS", "")
+    clean = normalize_symbol(symbol)
     status = fetch_trading_status(clean)
     if not _is_suspended_status(status):
         return SuspensionInfo(symbol=clean, trading_status=status, is_suspended=False)
@@ -341,7 +341,7 @@ def fetch_stock_snapshot(symbol: str) -> dict[str, float] | None:
     Value) are deliberately NOT scraped — EDGE frequently leaves them blank,
     so they cannot be a reliable fallback.
     """
-    clean = symbol.upper().replace(".PS", "")
+    clean = normalize_symbol(symbol)
     cmpy_id = _resolve_cmpy_id(clean)
     if not cmpy_id:
         return None
@@ -412,7 +412,7 @@ def fetch_annual_financials(symbol: str) -> dict[str, object] | None:
     fiscal year. Returns ``None`` when the page or company lookup fails.
     Quarterly tables are ignored (annual audited figures only).
     """
-    clean = symbol.upper().replace(".PS", "")
+    clean = normalize_symbol(symbol)
     cmpy_id = _resolve_cmpy_id(clean)
     if not cmpy_id:
         return None
@@ -543,7 +543,7 @@ def fetch_pse_edge_ohlcv(
 
     Returns an empty DataFrame on failure.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     ids = _resolve_ids(symbol)
     if not ids:
         logger.info("Could not resolve PSE EDGE IDs for %s", symbol)

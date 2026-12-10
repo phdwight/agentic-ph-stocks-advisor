@@ -24,6 +24,8 @@ from dataclasses import dataclass
 
 import requests
 
+from ph_stocks_advisor.data.models import normalize_symbol
+
 logger = logging.getLogger(__name__)
 
 
@@ -186,7 +188,7 @@ def fetch_recent_dividend_declarations(
     list[DeclaredDividend]
         Matching declarations, newest first.  Empty list on any error.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     cmpy_id = _resolve_cmpy_id(symbol)
     if not cmpy_id:
         logger.warning(

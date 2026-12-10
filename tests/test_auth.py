@@ -823,3 +823,60 @@ class TestSwitchType:
         assert resp.status_code == 302
         # Should redirect to index, not toggle anything.
         assert "/" in resp.headers["Location"]
+
+
+class TestOptimisticLoginPreflight:
+    """Optimistic nav preflights must not consume one-shot login_prompt."""
+
+    def test_optimistic_preflight_preserves_login_prompt_until_real_navigation(self, client):
+        prompt = "Sign in to analyse GLO — saved reports are only free for the 5 most recent tickers."
+        with client.session_transaction() as sess:
+            sess["login_prompt"] = prompt
+
+        preflight = client.get("/auth/login", headers={"X-Optimistic-Nav": "1"})
+        assert preflight.status_code == 200
+        assert prompt in preflight.get_data(as_text=True)
+
+        real_nav = client.get("/auth/login")
+        assert real_nav.status_code == 200
+        assert prompt in real_nav.get_data(as_text=True)
+
+        third_nav = client.get("/auth/login")
+        assert third_nav.status_code == 200
+        assert prompt not in third_nav.get_data(as_text=True)
+
+
+class TestElevatedAuthorizationAndEndpoints:
+    """Verify elevated_required, is_elevated_user, and preserved endpoint names."""
+
+    def test_is_elevated_user_helper(self):
+        from ph_stocks_advisor.infra.repository import UserType
+        from ph_stocks_advisor.web.auth import is_elevated_user
+
+        assert is_elevated_user(None) is False
+        assert is_elevated_user({"user_type": UserType.NORMAL}) is False
+        assert is_elevated_user({"user_type": UserType.ELEVATED}) is True
+
+    def test_extracted_endpoints_preserve_url_for_names(self, app):
+        with app.test_request_context():
+            from flask import url_for
+
+            assert url_for("index") == "/"
+            assert url_for("disclaimer") == "/disclaimer"
+            assert url_for("report", symbol="BDO") == "/report/BDO"
+            assert url_for("history", symbol="BDO") == "/history/BDO"
+            assert url_for("portfolio.get_holding", symbol="BDO") == "/api/holdings/BDO"
+            assert url_for("portfolio.get_portfolio_report", symbol="BDO") == "/api/portfolio-report/BDO"
+
+    def test_elevated_required_blocks_normal_user_across_holdings_routes(self, anon_client):
+        resp = anon_client.get("/api/holdings/BDO")
+        assert resp.status_code == 403
+        assert resp.get_json()["error"] == "Elevated access required"
+
+        with anon_client.session_transaction() as sess:
+            sess["dev_user_type"] = 1
+        with patch("ph_stocks_advisor.web.app.get_repository") as mock_repo:
+            mock_repo.return_value.get_holding.return_value = None
+            ok_resp = anon_client.get("/api/holdings/bdo.ps")
+        assert ok_resp.status_code == 200
+        mock_repo.return_value.get_holding.assert_called_once_with("dev@localhost", "BDO")

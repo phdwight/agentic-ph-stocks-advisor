@@ -37,6 +37,7 @@
     { view: "history", re: /^\/history\/([^/]+)\/?$/, symbol: true },
     { view: "index", re: /^\/$/ },
     { view: "page", re: /^\/(?:disclaimer|version)\/?$/ },
+    { view: "login", re: /^\/auth\/login\/?$/ },
   ];
 
   const main = document.getElementById("main-content");
@@ -90,6 +91,8 @@
         return `the ${route.symbol} report history`;
       case "index":
         return "the home page";
+      case "login":
+        return "the sign-in page";
       default:
         return "that page";
     }
@@ -313,7 +316,7 @@
         if (url) {
           const next = resolveRoute(url);
           if (!next) {
-            // Not a skeleton-backed view (e.g. /auth/login): go there natively.
+            // Not a skeleton-backed view: go there natively.
             leave(t, url);
             return Promise.resolve(true);
           }
@@ -412,6 +415,14 @@
     if (current !== t || t.route !== route) return false;
 
     if (resp.ok || resp.redirected) {
+      // If the server redirected to another skeleton-backed view (e.g. guest →
+      // /auth/login), swap to its skeleton right before leaving.
+      if (resp.redirected && resp.url) {
+        const redirectedRoute = resolveRoute(resp.url);
+        if (redirectedRoute && redirectedRoute.view !== route.view && findTemplate(redirectedRoute.view)) {
+          renderSkeleton(redirectedRoute);
+        }
+      }
       // Redirects (e.g. guest → /auth/login) are replayed natively so the
       // server can set its session state on the real navigation.
       leave(t, route.url);
@@ -462,14 +473,54 @@
     if (e.key === "Escape" && current && current.state !== "leaving") current.rollback();
   });
 
+  function resetOAuthButtons() {
+    document.querySelectorAll(".login-buttons a.signin-btn").forEach((btn) => {
+      btn.classList.remove("is-busy", "is-disabled");
+      btn.removeAttribute("aria-busy");
+      btn.removeAttribute("aria-disabled");
+      const spinner = btn.querySelector(".signin-btn-spinner");
+      if (spinner) spinner.hidden = true;
+      const labelEl = btn.querySelector("span");
+      if (labelEl && btn.dataset.idleLabel) {
+        labelEl.textContent = btn.dataset.idleLabel;
+      }
+    });
+  }
+
   // Back/forward cache: if the user returns to this page after a committed
   // navigation, it would still show the skeleton — restore the real view.
   window.addEventListener("pageshow", (e) => {
+    resetOAuthButtons();
     if (e.persisted && current) {
       current.state = "rolled-back";
       current = null;
       restoreSnapshot();
     }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const oauthBtn = e.target instanceof Element ? e.target.closest(".login-buttons a.signin-btn[href]") : null;
+    if (!(oauthBtn instanceof HTMLAnchorElement)) return;
+    if (oauthBtn.classList.contains("is-busy") || oauthBtn.classList.contains("is-disabled")) {
+      e.preventDefault();
+      return;
+    }
+    const labelEl = oauthBtn.querySelector("span");
+    if (labelEl) {
+      if (!oauthBtn.dataset.idleLabel) oauthBtn.dataset.idleLabel = labelEl.textContent;
+      labelEl.textContent = oauthBtn.dataset.pendingLabel || "Redirecting…";
+    }
+    const spinner = oauthBtn.querySelector(".signin-btn-spinner");
+    if (spinner) spinner.hidden = false;
+    oauthBtn.classList.add("is-busy");
+    oauthBtn.setAttribute("aria-busy", "true");
+    document.querySelectorAll(".login-buttons a.signin-btn").forEach((other) => {
+      if (other !== oauthBtn) {
+        other.classList.add("is-disabled");
+        other.setAttribute("aria-disabled", "true");
+      }
+    });
   });
 
   document.addEventListener("click", (e) => {

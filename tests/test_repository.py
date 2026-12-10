@@ -12,9 +12,17 @@ from collections.abc import Generator
 
 import pytest
 
-from ph_stocks_advisor.data.models import FinalReport, Verdict
+from ph_stocks_advisor.data.models import FinalReport, Verdict, normalize_symbol
 from ph_stocks_advisor.infra.config import Settings, _reset_repository, get_repository
-from ph_stocks_advisor.infra.repository import AbstractReportRepository, ReportRecord
+from ph_stocks_advisor.infra.repository import (
+    AbstractReportRepository,
+    CredentialStore,
+    HoldingStore,
+    PortfolioStore,
+    ReportRecord,
+    ReportStore,
+    UserStore,
+)
 from ph_stocks_advisor.infra.repository_sqlite import SQLiteReportRepository
 
 # ---------------------------------------------------------------------------
@@ -375,3 +383,106 @@ class TestPostgresConnectionRecycling:
             raise psycopg2.OperationalError("server closed the connection unexpectedly")
 
         assert returned == [(live, True)], "Broken connection must be discarded."
+
+
+class TestNormalizeSymbolAndProtocols:
+    """Verify symbol normalization, ISP protocols, and shared row mappers."""
+
+    def test_normalize_symbol_variants(self):
+        assert normalize_symbol("tel.ps") == "TEL"
+        assert normalize_symbol("  bdo.PS ") == "BDO"
+        assert normalize_symbol("ALI") == "ALI"
+        assert normalize_symbol("   ") == ""
+        assert normalize_symbol(None) == ""
+
+    def test_sqlite_repository_satisfies_segregated_protocols(self, tmp_path):
+        repo = SQLiteReportRepository(str(tmp_path / "proto.db"))
+        repo.initialize()
+        try:
+            for protocol in (ReportStore, UserStore, CredentialStore, HoldingStore, PortfolioStore):
+                assert isinstance(repo, protocol)
+        finally:
+            repo.close()
+
+    def test_row_mappers_support_dict_rows(self):
+        from datetime import UTC, datetime
+
+        from ph_stocks_advisor.infra.repository_mappers import (
+            row_to_credential,
+            row_to_holding,
+            row_to_portfolio_report,
+            row_to_report,
+            row_to_user,
+        )
+
+        now = datetime.now(tz=UTC)
+        report = row_to_report(
+            {
+                "id": 7,
+                "symbol": "BDO",
+                "verdict": "BUY",
+                "summary": "Summary",
+                "price_section": "Price",
+                "dividend_section": "Div",
+                "movement_section": "Move",
+                "valuation_section": "Val",
+                "controversy_section": "Risk",
+                "sentiment_section": "Macro",
+                "score": 82,
+                "movement_monthly_prices": "[100.0, 105.0]",
+                "created_at": now,
+            }
+        )
+        assert report.id == 7
+        assert report.score == 82
+        assert report.movement_monthly_prices == [100.0, 105.0]
+
+        user = row_to_user(
+            {
+                "oid": "u1",
+                "name": "Ada",
+                "email": "ada@example.com",
+                "provider": "passkey",
+                "user_type": 1,
+                "disclaimer_version": "2026-07-26",
+                "disclaimer_accepted_at": now,
+                "created_at": now,
+                "last_login_at": now,
+            }
+        )
+        assert user.is_elevated is True
+        assert user.disclaimer_version == "2026-07-26"
+
+        cred = row_to_credential(
+            {
+                "credential_id": "c1",
+                "user_oid": "u1",
+                "public_key": "pk",
+                "sign_count": 3,
+                "transports": "internal,hybrid",
+                "aaguid": None,
+                "nickname": "Mac",
+                "created_at": now,
+                "last_used_at": None,
+            }
+        )
+        assert cred.transports == ["internal", "hybrid"]
+
+        holding = row_to_holding(
+            {"user_id": "ada@example.com", "symbol": "BDO", "shares": 100.0, "avg_cost": 140.0, "updated_at": now}
+        )
+        assert holding.symbol == "BDO"
+
+        pr = row_to_portfolio_report(
+            {
+                "id": 2,
+                "user_id": "ada@example.com",
+                "symbol": "BDO",
+                "shares": 100.0,
+                "avg_cost": 140.0,
+                "analysis": "Hold",
+                "base_report_id": 7,
+                "created_at": now,
+            }
+        )
+        assert pr.base_report_id == 7

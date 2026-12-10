@@ -20,6 +20,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from ph_stocks_advisor.data.models import normalize_symbol
 from ph_stocks_advisor.infra.config import _parse_tz, get_repository, get_settings
 from ph_stocks_advisor.infra.repository import ReportRecord
 
@@ -323,7 +324,7 @@ def export_cli(formatter: OutputFormatter) -> None:
     )
     args = parser.parse_args()
 
-    symbol = args.symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(args.symbol)
 
     repo = get_repository()
     try:

@@ -18,6 +18,8 @@ from typing import Any
 
 import requests
 
+from ph_stocks_advisor.data.models import normalize_symbol
+
 logger = logging.getLogger(__name__)
 
 
@@ -84,7 +86,7 @@ def fetch_tradingview_snapshot(symbol: str) -> dict[str, Any]:
     failure.  Numeric values that TradingView reports as ``None`` are
     replaced with ``0.0``.
     """
-    symbol = symbol.upper().replace(".PS", "")
+    symbol = normalize_symbol(symbol)
     tv_symbol = f"PSE:{symbol}"
 
     try:

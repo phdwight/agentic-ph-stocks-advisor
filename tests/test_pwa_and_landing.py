@@ -182,7 +182,7 @@ class TestOptimisticNavigationUI:
         assert "data-nav-toast-close" in html
         assert 'id="nav-status"' in html
 
-        for view in ("report", "history", "index", "page"):
+        for view in ("report", "history", "index", "page", "login"):
             assert f'data-skeleton-view="{view}"' in html
         assert "data-skeleton-symbol" in html
 
@@ -200,6 +200,8 @@ class TestOptimisticNavigationUI:
         assert "restoreSnapshot" in nav_js
         assert "renderSkeleton" in nav_js
         assert "rollback" in nav_js
+        assert "^\\/auth\\/login" in nav_js
+        assert "resetOAuthButtons" in nav_js
 
         sw_js = anon_client.get("/sw.js").get_data(as_text=True)
         assert "ph-stocks-nav-handoff" in sw_js
@@ -209,6 +211,7 @@ class TestOptimisticNavigationUI:
 
         app_js = anon_client.get("/static/app.js").get_data(as_text=True)
         assert "OptimisticNav.begin(" in app_js
+        assert "OptimisticNav.navigate(" in app_js
         assert "transition.commit(" in app_js
         assert "transition.rollback(" in app_js
 
@@ -217,10 +220,34 @@ class TestOptimisticNavigationUI:
         assert "transition.commit(" in pwa_js
         assert "transition.rollback(" in pwa_js
 
+        passkey_js = anon_client.get("/static/passkey.js").get_data(as_text=True)
+        assert "OptimisticNav.begin(" in passkey_js
+        assert "confirmCodeStage" in passkey_js
+
         css = anon_client.get("/static/style.css").get_data(as_text=True)
         assert ".skeleton-view" in css
         assert ".nav-toast" in css
         assert "@keyframes sk-shimmer" in css
+        assert ".sk-login-title" in css
+        assert ".signin-btn-spinner" in css
+
+    def test_login_page_renders_optimistic_oauth_spinners_and_login_skeleton(self, anon_client):
+        from ph_stocks_advisor.infra.config import get_settings
+
+        s = get_settings()
+        s.entra_client_id = "test-ms-id"
+        s.entra_client_secret = "test-ms-secret"
+        s.google_client_id = "test-google-id"
+        s.google_client_secret = "test-google-secret"
+
+        resp = anon_client.get("/auth/login")
+        assert resp.status_code == 200
+        html = resp.get_data(as_text=True)
+
+        assert '<template data-skeleton-view="login"' in html
+        assert '<progress aria-label="Loading" class="loading-spinner signin-btn-spinner" hidden></progress>' in html
+        assert 'data-pending-label="Redirecting to Microsoft…"' in html
+        assert 'data-pending-label="Redirecting to Google…"' in html
 
 
 class TestModernWebGuidance:
