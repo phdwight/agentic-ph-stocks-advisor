@@ -27,11 +27,11 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from ph_stocks_advisor.export.html import _body_to_html
 from ph_stocks_advisor.infra import trading_calendar
-from ph_stocks_advisor.infra.config import get_redis, get_repository, get_settings
+from ph_stocks_advisor.infra.config import get_redis, get_repository, get_settings  # noqa: F401
 from ph_stocks_advisor.web.auth import auth_bp, get_current_user
-from ph_stocks_advisor.web.rate_limit import get_remaining as rl_get_remaining
-from ph_stocks_advisor.web.rate_limit import release as rl_release
-from ph_stocks_advisor.web.rate_limit import reserve as rl_reserve
+from ph_stocks_advisor.web.rate_limit import get_remaining as rl_get_remaining  # noqa: F401
+from ph_stocks_advisor.web.rate_limit import release as rl_release  # noqa: F401
+from ph_stocks_advisor.web.rate_limit import reserve as rl_reserve  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
