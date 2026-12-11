@@ -48,7 +48,7 @@ class WebDeps:
     asset_rev: Callable[[], str]
     render_markdown_html: Callable[[str], str]
     reserve_quota: Callable[[Any, str, int], tuple[bool, int]]
-    release_quota: Callable[[Any, str], None]
+    release_quota: Callable[[Any, str], Any]
     get_remaining_quota: Callable[[Any, str, int], int]
 
 
