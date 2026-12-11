@@ -234,7 +234,7 @@ class HtmlFormatter(OutputFormatter):
         if inspection.warnings:
             warn_items = "".join(f"<li>{_esc(w)}</li>" for w in inspection.warnings)
             sections_html.append(
-                "<section style=\"border-left:4px solid #d97706;\">\n"
+                '<section style="border-left:4px solid #d97706;">\n'
                 "<h2>Attention — Incomplete or Degraded Analysis</h2>\n"
                 f"<ul>{warn_items}</ul>\n</section>"
             )

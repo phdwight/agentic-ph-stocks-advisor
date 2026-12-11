@@ -150,12 +150,13 @@ class TestSTE100WritingStandard:
     def test_standard_block_rules_and_format_safety(self):
         from ph_stocks_advisor.agents.prompts import STE100_WRITING_STANDARD
 
-        assert "ASD-STE100" in STE100_WRITING_STANDARD
-        assert "active voice" in STE100_WRITING_STANDARD.lower()
-        assert "25 words or fewer" in STE100_WRITING_STANDARD
-        assert "one main idea per sentence" in STE100_WRITING_STANDARD.lower()
-        assert "no idioms" in STE100_WRITING_STANDARD.lower()
-        assert "3 consecutive nouns" in STE100_WRITING_STANDARD
+        collapsed = " ".join(STE100_WRITING_STANDARD.split())
+        assert "ASD-STE100" in collapsed
+        assert "active voice" in collapsed.lower()
+        assert "25 words or fewer" in collapsed
+        assert "one main idea per sentence" in collapsed.lower()
+        assert "no idioms" in collapsed.lower()
+        assert "3 consecutive nouns" in collapsed
         assert "{" not in STE100_WRITING_STANDARD
         assert "}" not in STE100_WRITING_STANDARD
 

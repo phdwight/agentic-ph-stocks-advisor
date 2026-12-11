@@ -515,9 +515,7 @@ class TestNormalizeSymbolAndProtocols:
             repo.add_user_symbol("ada@example.com", " tel.ps ")
             assert [r.symbol for r in repo.list_user_symbols("ada@example.com")] == ["TEL"]
 
-            repo.save_holding(
-                HoldingRecord(user_id="ada@example.com", symbol=" tel.ps ", shares=50.0, avg_cost=1200.0)
-            )
+            repo.save_holding(HoldingRecord(user_id="ada@example.com", symbol=" tel.ps ", shares=50.0, avg_cost=1200.0))
             fetched_holding = repo.get_holding("ada@example.com", "TEL.PS")
             assert fetched_holding is not None
             assert fetched_holding.symbol == "TEL"
