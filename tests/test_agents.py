@@ -137,3 +137,87 @@ def test_agent_raises_on_empty_data(agent_cls, patch_target, empty_data_factory)
         assert "TEL" in str(exc_info.value)
         assert agent_cls.__name__ in str(exc_info.value)
         llm.invoke.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# ASD-STE100 writing standard contracts
+# ---------------------------------------------------------------------------
+
+
+class TestSTE100WritingStandard:
+    """Verify ASD-STE100 is embedded cleanly across all report prompts and schemas."""
+
+    def test_standard_block_rules_and_format_safety(self):
+        from ph_stocks_advisor.agents.prompts import STE100_WRITING_STANDARD
+
+        assert "ASD-STE100" in STE100_WRITING_STANDARD
+        assert "active voice" in STE100_WRITING_STANDARD.lower()
+        assert "25 words or fewer" in STE100_WRITING_STANDARD
+        assert "one main idea per sentence" in STE100_WRITING_STANDARD.lower()
+        assert "no idioms" in STE100_WRITING_STANDARD.lower()
+        assert "3 consecutive nouns" in STE100_WRITING_STANDARD
+        assert "{" not in STE100_WRITING_STANDARD
+        assert "}" not in STE100_WRITING_STANDARD
+
+    def test_all_report_prompts_include_ste100_and_format_cleanly(self):
+        from ph_stocks_advisor.agents.prompts import (
+            CONSOLIDATION_PROMPT,
+            CONTROVERSY_ANALYSIS_PROMPT,
+            DIVIDEND_ANALYSIS_PROMPT,
+            MOVEMENT_ANALYSIS_PROMPT,
+            PORTFOLIO_ANALYSIS_PROMPT,
+            PRICE_ANALYSIS_PROMPT,
+            SENTIMENT_ANALYSIS_PROMPT,
+            STE100_WRITING_STANDARD,
+            VALUATION_ANALYSIS_PROMPT,
+        )
+
+        specialist_prompts = [
+            PRICE_ANALYSIS_PROMPT,
+            DIVIDEND_ANALYSIS_PROMPT,
+            MOVEMENT_ANALYSIS_PROMPT,
+            SENTIMENT_ANALYSIS_PROMPT,
+            VALUATION_ANALYSIS_PROMPT,
+            CONTROVERSY_ANALYSIS_PROMPT,
+        ]
+        for prompt in [*specialist_prompts, CONSOLIDATION_PROMPT, PORTFOLIO_ANALYSIS_PROMPT]:
+            assert STE100_WRITING_STANDARD in prompt
+            assert "Respond in plain English." not in prompt
+
+        for prompt in specialist_prompts:
+            rendered = prompt.format(today="2026-12-11", symbol="TEL", data="{}")
+            assert "ASD-STE100" in rendered
+
+        consolidated = CONSOLIDATION_PROMPT.format(
+            today="2026-12-11",
+            symbol="TEL",
+            price_analysis="p",
+            dividend_analysis="d",
+            movement_analysis="m",
+            valuation_analysis="v",
+            controversy_analysis="c",
+            sentiment_analysis="s",
+        )
+        assert "ASD-STE100" in consolidated
+
+        portfolio = PORTFOLIO_ANALYSIS_PROMPT.format(
+            today="2026-12-11",
+            symbol="TEL",
+            shares=100.0,
+            avg_cost=1200.0,
+            total_cost=120000.0,
+            current_price=1250.0,
+            unrealised_pl=5000.0,
+            unrealised_pl_pct=4.1667,
+            base_report="report",
+            sentiment_context="neutral",
+        )
+        assert "ASD-STE100" in portfolio
+
+    def test_consolidation_response_schema_mentions_ste100(self):
+        from ph_stocks_advisor.data.models import ConsolidationResponse
+
+        justification_desc = ConsolidationResponse.model_fields["justification"].description or ""
+        summary_desc = ConsolidationResponse.model_fields["summary"].description or ""
+        assert "ASD-STE100" in justification_desc
+        assert "ASD-STE100" in summary_desc

@@ -9,24 +9,39 @@ import uuid
 from flask import Flask, Response, jsonify, redirect, render_template, request, session, url_for
 
 from ph_stocks_advisor.data.models import normalize_symbol
-from ph_stocks_advisor.export.formatter import DATA_SOURCES, DISCLAIMER, format_timestamp, parse_sections
-from ph_stocks_advisor.web import app as web_app
+from ph_stocks_advisor.export.formatter import (
+    DATA_SOURCES,
+    DISCLAIMER,
+    build_report_sections,
+    format_timestamp,
+    inspect_report_sections,
+)
+from ph_stocks_advisor.infra.repository import ReportStore
 from ph_stocks_advisor.web.auth import get_current_user, is_elevated_user, login_required
+from ph_stocks_advisor.web.runtime import (
+    WebDeps,
+    claim_base_inflight,
+    clear_base_inflight,
+    clear_base_inflight_by_task,
+    get_base_inflight,
+    get_portfolio_inflight,
+    register_base_inflight_task,
+)
 
 logger = logging.getLogger(__name__)
 
 _ANON_RECENT_LIMIT = 5
 
 
-def _is_recent_public_symbol(repo, symbol: str) -> bool:
+def _is_recent_public_symbol(repo: ReportStore, symbol: str) -> bool:
     """Return True if *symbol* is among the top ``_ANON_RECENT_LIMIT`` recently analysed tickers."""
     target = normalize_symbol(symbol)
     return any(normalize_symbol(r.symbol) == target for r in repo.list_recent_symbols(limit=_ANON_RECENT_LIMIT))
 
 
-def _guest_login_redirect(repo, symbol: str | None, *, has_report: bool):
+def _guest_login_redirect(repo: ReportStore, symbol: str | None, *, has_report: bool, auth_enabled: bool):
     """Return a redirect to ``/auth/login`` if a guest cannot view *symbol*, else ``None``."""
-    if not web_app.get_settings().auth_enabled or get_current_user() is not None:
+    if not auth_enabled or get_current_user() is not None:
         return None
     if has_report and symbol and _is_recent_public_symbol(repo, symbol):
         return None
@@ -40,33 +55,20 @@ def _guest_login_redirect(repo, symbol: str | None, *, has_report: bool):
     return redirect(url_for("auth.login"))
 
 
-def _track_user_symbol(user: dict | None, symbol: str) -> None:
+def _track_user_symbol(deps: WebDeps, user: dict | None, symbol: str) -> None:
     """Best-effort association of *symbol* with the signed-in user's history."""
     if user and user.get("email"):
         try:
-            web_app.get_repository().add_user_symbol(user["email"], symbol)
+            repo: ReportStore = deps.get_repository()
+            repo.add_user_symbol(user["email"], symbol)
         except Exception:
             logger.debug("Failed to record user-symbol link.")
 
 
 def _build_report_sections(record) -> list[tuple[str, str]]:
-    """Parse sections from ``record.summary`` and fall back to individual
-    section columns when ``summary`` only contains the executive overview."""
-    sections = parse_sections(record.summary or "")
-    if len(sections) <= 1:
-        existing_titles = {t.lower() for t, _ in sections}
-        fallbacks = [
-            ("Price Analysis", getattr(record, "price_section", "")),
-            ("Dividend Analysis", getattr(record, "dividend_section", "")),
-            ("Price Movement Analysis", getattr(record, "movement_section", "")),
-            ("Valuation Analysis", getattr(record, "valuation_section", "")),
-            ("Controversy / Risk Analysis", getattr(record, "controversy_section", "")),
-            ("Sentiment / Global Events Analysis", getattr(record, "sentiment_section", "")),
-        ]
-        for title, body in fallbacks:
-            if body and body.strip() and title.lower() not in existing_titles:
-                sections.append((title, body.strip()))
-    return sections
+    """Parse sections from ``record.summary`` and recover any omitted specialist
+    sections from individual columns on *record*."""
+    return build_report_sections(record)
 
 
 def _compute_verdict_display(record) -> tuple[bool, int | None, str | None, int, str]:
@@ -88,13 +90,13 @@ def _compute_verdict_display(record) -> tuple[bool, int | None, str | None, int,
     return is_buy, verdict_score, verdict_band, verdict_score, band_class
 
 
-def register_analysis_routes(app: Flask) -> None:
+def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
     """Register landing, analysis dispatch, streaming, and report routes on *app*."""
 
     @app.route("/")
     def index():
         """Landing page with the analysis form and user's analysed stocks."""
-        repo = web_app.get_repository()
+        repo: ReportStore = deps.get_repository()
         try:
             user = get_current_user()
             if user and user.get("email"):
@@ -108,8 +110,8 @@ def register_analysis_routes(app: Flask) -> None:
         return render_template(
             "index.html",
             recent_stocks=recent,
-            market_open=web_app.trading_calendar.is_market_open(),
-            next_close_label=web_app.trading_calendar.next_close_label(),
+            market_open=deps.is_market_open(),
+            next_close_label=deps.next_close_label(),
         )
 
     @app.route("/analyse", methods=["POST"])
@@ -122,11 +124,11 @@ def register_analysis_routes(app: Flask) -> None:
             return jsonify({"error": "Symbol is required"}), 400
 
         refresh_stale = (request.form.get("refresh_stale") or "").strip().lower() in ("1", "true", "yes")
-        settings = web_app.get_settings()
+        settings = deps.get_settings()
         user = get_current_user()
         is_elevated = is_elevated_user(user)
 
-        repo = web_app.get_repository()
+        repo: ReportStore = deps.get_repository()
         record = repo.get_latest_by_symbol(symbol)
 
         if settings.auth_enabled and user is None:
@@ -164,11 +166,11 @@ def register_analysis_routes(app: Flask) -> None:
             ), 401
 
         if record and record.created_at:
-            cutoff = web_app._last_cutoff()
+            cutoff = deps.last_cutoff()
 
-            if web_app._is_report_fresh(record, cutoff):
+            if deps.is_report_fresh(record, cutoff):
                 if is_elevated and not refresh_stale:
-                    reset_at = web_app._next_cutoff()
+                    reset_at = deps.next_cutoff()
                     logger.info(
                         "Elevated cooldown: %s already analysed since %s, next window %s.",
                         symbol,
@@ -178,7 +180,7 @@ def register_analysis_routes(app: Flask) -> None:
                     return jsonify(
                         {
                             "error": (
-                                f"{symbol} was already analysed today. You can re-analyse {web_app._cutoff_label()}."
+                                f"{symbol} was already analysed today. You can re-analyse {deps.cutoff_label()}."
                             ),
                             "reset_at": reset_at.isoformat(),
                             "report_id": record.id,
@@ -191,7 +193,7 @@ def register_analysis_routes(app: Flask) -> None:
                     symbol,
                     cutoff.isoformat(),
                 )
-                _track_user_symbol(user, symbol)
+                _track_user_symbol(deps, user, symbol)
                 return jsonify(
                     {
                         "status": "cached",
@@ -202,34 +204,33 @@ def register_analysis_routes(app: Flask) -> None:
 
         had_stale_report = record is not None
 
-        if web_app.trading_calendar.is_market_open():
+        if deps.is_market_open():
             if record is not None:
-                _track_user_symbol(user, symbol)
+                _track_user_symbol(deps, user, symbol)
                 return jsonify({"status": "cached", "symbol": symbol, "report_id": record.id})
             return jsonify(
                 {
                     "error": (
                         f"The market is open (9 AM–3 PM PHT). A fresh analysis for {symbol} "
-                        f"will be available {web_app.trading_calendar.next_close_label()}."
+                        f"will be available {deps.next_close_label()}."
                     ),
-                    "reset_at": web_app.trading_calendar.next_trading_close().isoformat(),
+                    "reset_at": deps.next_trading_close().isoformat(),
                     "symbol": symbol,
                 }
             ), 425
 
         # Claim the in-flight dedup lock atomically.
-        r = web_app.get_redis()
-        inflight_key = f"{web_app._INFLIGHT_PREFIX}{symbol}"
+        r = deps.get_redis()
         my_task_id = str(uuid.uuid4())
-        if not r.set(inflight_key, my_task_id, nx=True, ex=web_app._INFLIGHT_TTL):
-            existing_task_id = r.get(inflight_key)
+        if not claim_base_inflight(r, symbol, my_task_id):
+            existing_task_id = get_base_inflight(r, symbol)
             if existing_task_id:
                 logger.info(
                     "In-flight analysis found for %s (task %s), joining.",
                     symbol,
                     existing_task_id,
                 )
-                _track_user_symbol(user, symbol)
+                _track_user_symbol(deps, user, symbol)
                 joined_payload: dict[str, object] = {
                     "status": "joined",
                     "symbol": symbol,
@@ -246,9 +247,9 @@ def register_analysis_routes(app: Flask) -> None:
         # Per-user daily rate limit (elevated users are exempt).
         user_id = (user or {}).get("email", "anonymous")
         if not is_elevated:
-            allowed, count = web_app.rl_reserve(r, user_id, settings.daily_analysis_limit)
+            allowed, count = deps.reserve_quota(r, user_id, settings.daily_analysis_limit)
             if not allowed:
-                r.delete(inflight_key)
+                clear_base_inflight(r, symbol)
                 if refresh_stale and record is not None:
                     logger.info(
                         "User %s at daily analysis limit (%d/%d); serving stale report for %s.",
@@ -257,7 +258,7 @@ def register_analysis_routes(app: Flask) -> None:
                         settings.daily_analysis_limit,
                         symbol,
                     )
-                    _track_user_symbol(user, symbol)
+                    _track_user_symbol(deps, user, symbol)
                     return jsonify(
                         {
                             "status": "cached",
@@ -271,12 +272,12 @@ def register_analysis_routes(app: Flask) -> None:
                     count,
                     settings.daily_analysis_limit,
                 )
-                next_reset = web_app._next_cutoff()
+                next_reset = deps.next_cutoff()
                 return jsonify(
                     {
                         "error": (
                             f"Daily analysis limit reached ({settings.daily_analysis_limit} per day). "
-                            f"Your quota resets {web_app._cutoff_label()}."
+                            f"Your quota resets {deps.cutoff_label()}."
                         ),
                         "reset_at": next_reset.isoformat(),
                     }
@@ -285,13 +286,13 @@ def register_analysis_routes(app: Flask) -> None:
         try:
             analyse_stock.apply_async(args=[symbol], kwargs={"user_id": user_id}, task_id=my_task_id)
         except Exception:
-            r.delete(inflight_key)
+            clear_base_inflight(r, symbol)
             if not is_elevated:
-                web_app.rl_release(r, user_id)
+                deps.release_quota(r, user_id)
             raise
 
-        r.set(f"{web_app._INFLIGHT_TASK_PREFIX}{my_task_id}", symbol, ex=web_app._INFLIGHT_TTL)
-        _track_user_symbol(user, symbol)
+        register_base_inflight_task(r, symbol, my_task_id)
+        _track_user_symbol(deps, user, symbol)
 
         started_payload: dict[str, object] = {
             "status": "started",
@@ -382,33 +383,34 @@ def register_analysis_routes(app: Flask) -> None:
         from ph_stocks_advisor.web.tasks import celery_app
 
         celery_app.control.revoke(task_id, terminate=True, signal="SIGTERM")
-
-        r = web_app.get_redis()
-        reverse_key = f"{web_app._INFLIGHT_TASK_PREFIX}{task_id}"
-        symbol = r.get(reverse_key)
-        if symbol:
-            r.delete(f"{web_app._INFLIGHT_PREFIX}{symbol}", reverse_key)
-
+        clear_base_inflight_by_task(deps.get_redis(), task_id)
         return jsonify({"status": "cancelled", "task_id": task_id})
 
     @app.route("/report/<symbol>")
     def report(symbol: str):
         """Display the latest report for a symbol."""
         clean_symbol = normalize_symbol(symbol)
-        repo = web_app.get_repository()
+        repo = deps.get_repository()
         record = repo.get_latest_by_symbol(clean_symbol)
+        settings = deps.get_settings()
 
-        guest_redirect = _guest_login_redirect(repo, clean_symbol, has_report=record is not None)
+        guest_redirect = _guest_login_redirect(
+            repo,
+            clean_symbol,
+            has_report=record is not None,
+            auth_enabled=settings.auth_enabled,
+        )
         if guest_redirect is not None:
             return guest_redirect
 
         if record is None:
             return render_template("no_report.html", symbol=clean_symbol), 404
 
-        sections = _build_report_sections(record)
+        inspection = inspect_report_sections(record, log_anomalies=True)
+        sections = [(sec.title, sec.body) for sec in inspection.sections]
         ts = format_timestamp(record.created_at)
-        is_cached = web_app._is_report_fresh(record)
-        market_open_stale = (not is_cached) and web_app.trading_calendar.is_market_open()
+        is_cached = deps.is_report_fresh(record)
+        market_open_stale = (not is_cached) and deps.is_market_open()
         is_buy, verdict_score, verdict_band, marker_pct, band_class = _compute_verdict_display(record)
 
         current_price: float | None = None
@@ -421,7 +423,6 @@ def register_analysis_routes(app: Flask) -> None:
         except Exception:
             logger.debug("Could not fetch live price for %s", clean_symbol)
 
-        settings = web_app.get_settings()
         user = get_current_user()
         is_elevated = is_elevated_user(user)
         user_holding = None
@@ -433,27 +434,23 @@ def register_analysis_routes(app: Flask) -> None:
                 user_holding = repo.get_holding(user["email"], clean_symbol)
                 portfolio_report = repo.get_portfolio_report(user["email"], clean_symbol)
                 if portfolio_report and portfolio_report.created_at:
-                    portfolio_on_cooldown = portfolio_report.created_at >= web_app._last_cutoff()
+                    portfolio_on_cooldown = portfolio_report.created_at >= deps.last_cutoff()
             except Exception:
                 logger.debug("Could not load holding/portfolio for %s", clean_symbol)
 
             try:
-                r = web_app.get_redis()
-                pf_key = f"{web_app._PORTFOLIO_INFLIGHT_PREFIX}{user['email']}:{clean_symbol}"
-                inflight_tid = r.get(pf_key)
-                if inflight_tid:
-                    portfolio_inflight_task_id = str(inflight_tid)
+                portfolio_inflight_task_id = get_portfolio_inflight(deps.get_redis(), user["email"], clean_symbol)
             except Exception:
                 logger.debug("Could not check portfolio inflight for %s", clean_symbol)
 
-        portfolio_before_cutoff = is_elevated and not web_app._is_past_cutoff()
+        portfolio_before_cutoff = is_elevated and not deps.is_past_cutoff()
 
         quota_exhausted_stale = False
         if (not is_cached) and (not market_open_stale) and user is not None and not is_elevated:
             try:
-                r_quota = web_app.get_redis()
                 uid = user.get("email", "anonymous")
-                quota_exhausted_stale = web_app.rl_get_remaining(r_quota, uid, settings.daily_analysis_limit) == 0
+                remaining = deps.get_remaining_quota(deps.get_redis(), uid, settings.daily_analysis_limit)
+                quota_exhausted_stale = remaining == 0
             except Exception:
                 logger.debug("Could not check rate-limit status for stale note on %s", clean_symbol)
 
@@ -461,6 +458,8 @@ def register_analysis_routes(app: Flask) -> None:
             "report.html",
             record=record,
             sections=sections,
+            section_views=inspection.sections,
+            report_warnings=inspection.warnings,
             is_buy=is_buy,
             is_cached=is_cached,
             timestamp=ts,
@@ -473,7 +472,7 @@ def register_analysis_routes(app: Flask) -> None:
             portfolio_on_cooldown=portfolio_on_cooldown,
             portfolio_before_cutoff=portfolio_before_cutoff,
             portfolio_inflight_task_id=portfolio_inflight_task_id,
-            next_cutoff_label=web_app._cutoff_label(),
+            next_cutoff_label=deps.cutoff_label(),
             market_open_stale=market_open_stale,
             quota_exhausted_stale=quota_exhausted_stale,
             verdict_score=verdict_score,
@@ -487,10 +486,15 @@ def register_analysis_routes(app: Flask) -> None:
     def history(symbol: str):
         """List all saved reports for a symbol."""
         clean_symbol = normalize_symbol(symbol)
-        repo = web_app.get_repository()
+        repo: ReportStore = deps.get_repository()
         records = repo.list_by_symbol(clean_symbol, limit=20)
 
-        guest_redirect = _guest_login_redirect(repo, clean_symbol, has_report=bool(records))
+        guest_redirect = _guest_login_redirect(
+            repo,
+            clean_symbol,
+            has_report=bool(records),
+            auth_enabled=deps.get_settings().auth_enabled,
+        )
         if guest_redirect is not None:
             return guest_redirect
 
@@ -510,18 +514,24 @@ def register_analysis_routes(app: Flask) -> None:
     @app.route("/report-by-id/<int:report_id>")
     def report_by_id(report_id: int):
         """Display a specific report by its database ID."""
-        repo = web_app.get_repository()
+        repo: ReportStore = deps.get_repository()
         record = repo.get_by_id(report_id)
 
         sym = record.symbol if record is not None else None
-        guest_redirect = _guest_login_redirect(repo, sym, has_report=record is not None)
+        guest_redirect = _guest_login_redirect(
+            repo,
+            sym,
+            has_report=record is not None,
+            auth_enabled=deps.get_settings().auth_enabled,
+        )
         if guest_redirect is not None:
             return guest_redirect
 
         if record is None:
             return render_template("no_report.html", symbol="unknown"), 404
 
-        sections = _build_report_sections(record)
+        inspection = inspect_report_sections(record, log_anomalies=True)
+        sections = [(sec.title, sec.body) for sec in inspection.sections]
         ts = format_timestamp(record.created_at)
         is_buy, verdict_score, verdict_band, marker_pct, band_class = _compute_verdict_display(record)
 
@@ -529,6 +539,8 @@ def register_analysis_routes(app: Flask) -> None:
             "report.html",
             record=record,
             sections=sections,
+            section_views=inspection.sections,
+            report_warnings=inspection.warnings,
             is_buy=is_buy,
             timestamp=ts,
             data_sources=DATA_SOURCES,

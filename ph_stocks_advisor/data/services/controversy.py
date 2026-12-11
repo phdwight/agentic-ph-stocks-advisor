@@ -35,7 +35,7 @@ def _fetch_history(symbol: str) -> pd.DataFrame:
     try:
         return fetch_pse_edge_ohlcv(symbol, days=365)
     except Exception as exc:  # pragma: no cover
-        logger.debug("PSE EDGE history unavailable for %s: %s", symbol, exc)
+        logger.warning("PSE EDGE history unavailable for %s: %s", symbol, exc)
         return pd.DataFrame()
 
 
@@ -44,7 +44,7 @@ def _fetch_suspension(symbol: str) -> SuspensionInfo:
     try:
         return fetch_suspension_info(symbol)
     except Exception as exc:  # pragma: no cover
-        logger.debug("PSE EDGE suspension info unavailable for %s: %s", symbol, exc)
+        logger.warning("PSE EDGE suspension info unavailable for %s: %s", symbol, exc)
         return SuspensionInfo(symbol=symbol)
 
 

@@ -60,7 +60,12 @@ from ph_stocks_advisor.infra.email import (
     build_verification_email,
     email_failure_is_quota,
 )
-from ph_stocks_advisor.infra.repository import UserRecord, WebAuthnCredentialRecord
+from ph_stocks_advisor.infra.repository import (
+    CredentialStore,
+    UserRecord,
+    UserStore,
+    WebAuthnCredentialRecord,
+)
 from ph_stocks_advisor.web.auth import _safe_redirect_url
 
 logger = logging.getLogger(__name__)
@@ -137,7 +142,7 @@ def _complete_login(oid: str, name: str, email: str, provider: str = "passkey") 
     *provider* records HOW this session signed in (``passkey`` or ``email``
     for a one-time code) — not the account's original provider.
     """
-    repo = get_repository()
+    repo: UserStore = get_repository()
     session["user"] = {
         "name": name,
         "email": email,
@@ -451,8 +456,10 @@ def register_complete() -> ResponseReturnValue:
 
 
 def _passkeys_for(email: str) -> tuple[UserRecord | None, list[WebAuthnCredentialRecord]]:
-    user = get_repository().get_user_by_email(email)
-    return user, (get_repository().list_webauthn_credentials(user.oid) if user else [])
+    users: UserStore = get_repository()
+    creds: CredentialStore = get_repository()
+    user = users.get_user_by_email(email)
+    return user, (creds.list_webauthn_credentials(user.oid) if user else [])
 
 
 @passkey_bp.route("/login/begin", methods=["POST"])
@@ -633,7 +640,7 @@ def list_passkeys() -> ResponseReturnValue:
     current = _session_user()
     if not current:
         return jsonify({"error": "Not signed in."}), 401
-    repo = get_repository()
+    repo: CredentialStore = get_repository()
     creds = repo.list_webauthn_credentials(current["oid"])
     return jsonify(
         [
@@ -656,5 +663,6 @@ def delete_passkey() -> ResponseReturnValue:
     cred_id = (request.get_json(silent=True) or {}).get("credential_id")
     if not cred_id:
         return jsonify({"error": "Missing credential id."}), 400
-    get_repository().delete_webauthn_credential(cred_id, current["oid"])
+    repo: CredentialStore = get_repository()
+    repo.delete_webauthn_credential(cred_id, current["oid"])
     return jsonify({"ok": True})

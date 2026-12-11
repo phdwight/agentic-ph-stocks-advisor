@@ -616,3 +616,82 @@ class TestExportCli:
 
         mock_repo.get_by_id.assert_called_once_with(42)
         assert out.exists()
+
+
+# =========================================================================
+# Section completeness inspection, fallback recovery, and warnings
+# =========================================================================
+
+
+class TestInspectReportSections:
+    """Verify truncated/partial reports recover missing specialist sections and surface warnings."""
+
+    def test_plain_text_sentiment_and_why_headings_are_recognized(self):
+        text = (
+            "Executive Summary:\nOverview.\n\n"
+            "Sentiment / Global Events Analysis:\n- Hostile rate backdrop.\n\n"
+            "Why This Verdict:\n- Valuation offset by downtrend.\n"
+        )
+        titles = [t for t, _ in parse_sections(text)]
+        assert titles == ["Executive Summary", "Sentiment / Global Events Analysis", "Why This Verdict"]
+
+    def test_partial_summary_recovers_omitted_specialist_sections_and_warns(self):
+        from ph_stocks_advisor.export import inspect_report_sections
+
+        truncated_summary = (
+            "**Executive Summary**\nAREIT overview.\n\n"
+            "**Price Analysis**\n- Near 52-week low.\n\n"
+            "**Dividend Analysis**\n- Yield is 7.8%.\n\n"
+            "**Price Movement Analysis**\n- Pronounced downtrend.\n\n"
+            "**Valuation Analysis**\n- Fair value range is PHP 36-41.\n"
+        )
+        record = ReportRecord(
+            id=99,
+            symbol="AREIT",
+            verdict="NOT BUY",
+            summary=truncated_summary,
+            price_section="Price specialist text.",
+            dividend_section="Dividend specialist text.",
+            movement_section="Movement specialist text.",
+            valuation_section="Valuation specialist text.",
+            controversy_section="No major controversies found.",
+            sentiment_section="BSP policy rate at 5.50% pressures REIT yields.",
+            score=25,
+        )
+        inspection = inspect_report_sections(record)
+        by_title = {sec.title: sec for sec in inspection.sections}
+        assert "Controversy / Risk Analysis" in by_title
+        assert "Sentiment / Global Events Analysis" in by_title
+        assert by_title["Controversy / Risk Analysis"].status == "fallback"
+        assert by_title["Controversy / Risk Analysis"].badge == "Fallback"
+        assert by_title["Sentiment / Global Events Analysis"].status == "fallback"
+        assert "5.50%" in by_title["Sentiment / Global Events Analysis"].body
+        assert any("Sentiment / Global Events Analysis" in w for w in inspection.warnings)
+        assert any("Why This Verdict" in w for w in inspection.warnings)
+
+    def test_sqlite_warnings_roundtrip(self, tmp_path):
+        from ph_stocks_advisor.infra.repository_sqlite import SQLiteReportRepository
+
+        repo = SQLiteReportRepository(str(tmp_path / "warnings.db"))
+        repo.initialize()
+        try:
+            rec = ReportRecord(
+                id=None,
+                symbol="AREIT",
+                verdict="NOT BUY",
+                summary="**Executive Summary**\nText.",
+                price_section="p",
+                dividend_section="d",
+                movement_section="m",
+                valuation_section="v",
+                controversy_section="c",
+                sentiment_section="s",
+                score=25,
+                warnings=["Structured consolidation failed; fallback score applied."],
+            )
+            rid = repo.save(rec)
+            loaded = repo.get_by_id(rid)
+            assert loaded is not None
+            assert loaded.warnings == ["Structured consolidation failed; fallback score applied."]
+        finally:
+            repo.close()

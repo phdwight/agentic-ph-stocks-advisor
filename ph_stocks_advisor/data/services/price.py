@@ -96,7 +96,7 @@ def _fetch_trading_status(symbol: str) -> tuple[str, bool]:
         status = fetch_trading_status(symbol)
         return status, _is_suspended_status(status)
     except Exception as exc:  # pragma: no cover
-        logger.debug("PSE EDGE trading status unavailable for %s: %s", symbol, exc)
+        logger.warning("PSE EDGE trading status unavailable for %s: %s", symbol, exc)
         return "Open", False
 
 

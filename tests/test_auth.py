@@ -880,3 +880,63 @@ class TestElevatedAuthorizationAndEndpoints:
             ok_resp = anon_client.get("/api/holdings/bdo.ps")
         assert ok_resp.status_code == 200
         mock_repo.return_value.get_holding.assert_called_once_with("dev@localhost", "BDO")
+
+    def test_route_modules_do_not_import_web_app(self):
+        from pathlib import Path
+
+        web_dir = Path(__file__).resolve().parent.parent / "ph_stocks_advisor" / "web"
+        for filename in ("meta_routes.py", "analysis_routes.py", "portfolio_routes.py"):
+            source = (web_dir / filename).read_text(encoding="utf-8")
+            assert "from ph_stocks_advisor.web import app" not in source
+            assert "web_app." not in source
+
+    def test_route_modules_work_with_standalone_web_deps(self):
+        from datetime import datetime
+        from unittest.mock import MagicMock
+
+        from flask import Flask
+
+        from ph_stocks_advisor.web.meta_routes import register_meta_routes
+        from ph_stocks_advisor.web.portfolio_routes import create_portfolio_blueprint
+        from ph_stocks_advisor.web.runtime import PHT, WebDeps
+
+        fake_repo = MagicMock()
+        fake_repo.get_holding.return_value = None
+        fake_redis = MagicMock()
+        fake_settings = MagicMock(auth_enabled=False, web_app_url="http://localhost:5180")
+        now = datetime(2026, 4, 15, 16, 0, tzinfo=PHT)
+        deps = WebDeps(
+            get_settings=lambda: fake_settings,
+            get_repository=lambda: fake_repo,
+            get_redis=lambda: fake_redis,
+            is_market_open=lambda: False,
+            next_close_label=lambda: "",
+            next_trading_close=lambda _now=None: now,
+            is_past_cutoff=lambda _now=None: True,
+            last_cutoff=lambda _now=None: now,
+            next_cutoff=lambda _now=None: now,
+            cutoff_label=lambda: "",
+            is_report_fresh=lambda _created_at: True,
+            app_version=lambda: "0.0.0-test",
+            asset_rev=lambda: "testrev",
+            render_markdown_html=lambda text: text,
+            reserve_quota=lambda *_a, **_kw: (True, 10),
+            release_quota=lambda *_a, **_kw: None,
+            get_remaining_quota=lambda *_a, **_kw: 10,
+        )
+
+        bare_app = Flask(__name__)
+        bare_app.secret_key = "test-secret"
+        register_meta_routes(bare_app, deps)
+        bare_app.register_blueprint(create_portfolio_blueprint(deps))
+
+        with bare_app.test_client() as test_client:
+            health = test_client.get("/healthz")
+            assert health.status_code == 200
+            assert health.get_json() == {"status": "healthy", "checks": {"redis": "ok", "database": "ok"}}
+
+            with test_client.session_transaction() as sess:
+                sess["dev_user_type"] = 1
+            holding = test_client.get("/api/holdings/bdo.ps")
+            assert holding.status_code == 200
+            fake_repo.get_holding.assert_called_once_with("dev@localhost", "BDO")

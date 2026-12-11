@@ -47,6 +47,14 @@ def row_to_report(row: Any) -> ReportRecord:
     else:
         monthly_prices = []
 
+    raw_warnings = _row_get(row, "warnings", None)
+    if isinstance(raw_warnings, str):
+        warnings = json.loads(raw_warnings) if raw_warnings else []
+    elif raw_warnings:
+        warnings = list(raw_warnings)
+    else:
+        warnings = []
+
     return ReportRecord(
         id=row["id"],
         symbol=row["symbol"],
@@ -60,6 +68,7 @@ def row_to_report(row: Any) -> ReportRecord:
         sentiment_section=_row_get(row, "sentiment_section", "") or "",
         score=_row_get(row, "score", None),
         movement_monthly_prices=monthly_prices,
+        warnings=warnings,
         created_at=_require_datetime(row["created_at"]),
     )
 

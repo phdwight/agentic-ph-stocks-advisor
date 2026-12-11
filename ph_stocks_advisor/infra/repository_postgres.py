@@ -22,6 +22,7 @@ import psycopg2  # type: ignore[import-untyped]
 import psycopg2.extras  # type: ignore[import-untyped]
 import psycopg2.pool  # type: ignore[import-untyped]
 
+from ph_stocks_advisor.data.models import normalize_symbol
 from ph_stocks_advisor.infra.repository import (
     AbstractReportRepository,
     HoldingRecord,
@@ -172,12 +173,12 @@ class PostgresReportRepository(AbstractReportRepository):
                     INSERT INTO reports
                         (symbol, verdict, summary, price_section, dividend_section,
                          movement_section, valuation_section, controversy_section,
-                         sentiment_section, score, movement_monthly_prices, created_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                         sentiment_section, score, movement_monthly_prices, warnings, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
-                        record.symbol,
+                        normalize_symbol(record.symbol),
                         record.verdict,
                         record.summary,
                         record.price_section,
@@ -188,6 +189,7 @@ class PostgresReportRepository(AbstractReportRepository):
                         record.sentiment_section,
                         record.score,
                         json.dumps(record.movement_monthly_prices),
+                        json.dumps(record.warnings),
                         record.created_at or datetime.now(tz=UTC),
                     ),
                 )
@@ -209,7 +211,7 @@ class PostgresReportRepository(AbstractReportRepository):
             with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
                 cur.execute(
                     "SELECT * FROM reports WHERE symbol = %s ORDER BY created_at DESC LIMIT 1",
-                    (symbol.upper(),),
+                    (normalize_symbol(symbol),),
                 )
                 row = cur.fetchone()
             return self._row_to_record(row) if row else None
@@ -219,7 +221,7 @@ class PostgresReportRepository(AbstractReportRepository):
             with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
                 cur.execute(
                     "SELECT * FROM reports WHERE symbol = %s ORDER BY created_at DESC LIMIT %s",
-                    (symbol.upper(), limit),
+                    (normalize_symbol(symbol), limit),
                 )
                 rows = cur.fetchall()
             return [self._row_to_record(r) for r in rows]
@@ -252,7 +254,7 @@ class PostgresReportRepository(AbstractReportRepository):
                     VALUES (%s, %s)
                     ON CONFLICT (user_id, symbol) DO NOTHING
                     """,
-                    (user_id, symbol.upper()),
+                    (user_id, normalize_symbol(symbol)),
                 )
             conn.commit()
 
@@ -422,7 +424,7 @@ class PostgresReportRepository(AbstractReportRepository):
                     """,
                     (
                         holding.user_id,
-                        holding.symbol.upper(),
+                        normalize_symbol(holding.symbol),
                         holding.shares,
                         holding.avg_cost,
                         holding.updated_at or datetime.now(tz=UTC),
@@ -435,7 +437,7 @@ class PostgresReportRepository(AbstractReportRepository):
             with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
                 cur.execute(
                     "SELECT * FROM holdings WHERE user_id = %s AND symbol = %s",
-                    (user_id, symbol.upper()),
+                    (user_id, normalize_symbol(symbol)),
                 )
                 row = cur.fetchone()
             return row_to_holding(row) if row is not None else None
@@ -445,7 +447,7 @@ class PostgresReportRepository(AbstractReportRepository):
             with conn.cursor() as cur:
                 cur.execute(
                     "DELETE FROM holdings WHERE user_id = %s AND symbol = %s",
-                    (user_id, symbol.upper()),
+                    (user_id, normalize_symbol(symbol)),
                 )
             conn.commit()
 
@@ -476,7 +478,7 @@ class PostgresReportRepository(AbstractReportRepository):
                     """,
                     (
                         record.user_id,
-                        record.symbol.upper(),
+                        normalize_symbol(record.symbol),
                         record.shares,
                         record.avg_cost,
                         record.analysis,
@@ -503,7 +505,7 @@ class PostgresReportRepository(AbstractReportRepository):
                     WHERE user_id = %s AND symbol = %s
                     ORDER BY created_at DESC LIMIT 1
                     """,
-                    (user_id, symbol.upper()),
+                    (user_id, normalize_symbol(symbol)),
                 )
                 row = cur.fetchone()
             return row_to_portfolio_report(row) if row is not None else None

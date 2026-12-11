@@ -7,15 +7,15 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, render_template, request
 
-from ph_stocks_advisor.web import app as web_app
+from ph_stocks_advisor.infra.repository import ReportStore
+from ph_stocks_advisor.web.runtime import WebDeps
 
 
-def _version_payload() -> dict[str, str]:
-    return {"version": web_app._app_version(), "asset_rev": web_app._asset_rev()}
-
-
-def register_meta_routes(app: Flask) -> None:
+def register_meta_routes(app: Flask, deps: WebDeps) -> None:
     """Register version, disclaimer, PWA, and health routes directly on *app*."""
+
+    def _version_payload() -> dict[str, str]:
+        return {"version": deps.app_version(), "asset_rev": deps.asset_rev()}
 
     @app.route("/version.json")
     def version_json():
@@ -30,8 +30,8 @@ def register_meta_routes(app: Flask) -> None:
             return jsonify(_version_payload())
         return render_template(
             "version.html",
-            asset_rev=web_app._asset_rev(),
-            image_ref=f"ghcr.io/phdwight/agentic-ph-stocks-advisor:{web_app._app_version()}",
+            asset_rev=deps.asset_rev(),
+            image_ref=f"ghcr.io/phdwight/agentic-ph-stocks-advisor:{deps.app_version()}",
         )
 
     @app.route("/disclaimer")
@@ -47,7 +47,7 @@ def register_meta_routes(app: Flask) -> None:
     @app.route("/manifest.webmanifest")
     def manifest():
         """Web App Manifest enabling standalone PWA installation."""
-        rev = web_app._asset_rev()
+        rev = deps.asset_rev()
         shortcut_icon = {"src": f"/static/icons/icon-192.png?v={rev}", "sizes": "192x192", "type": "image/png"}
         payload = {
             "id": "/",
@@ -115,7 +115,7 @@ def register_meta_routes(app: Flask) -> None:
     @app.route("/sw.js")
     def service_worker():
         """Root-scoped PWA Service Worker stamped with the static asset hash."""
-        rev = web_app._asset_rev()
+        rev = deps.asset_rev()
         sw_path = Path(__file__).resolve().parent / "static" / "sw.js"
         body = sw_path.read_text(encoding="utf-8")
         script = f'const ASSET_REV = "{rev}";\n{body}'
@@ -131,7 +131,7 @@ def register_meta_routes(app: Flask) -> None:
         healthy = True
 
         try:
-            r = web_app.get_redis()
+            r = deps.get_redis()
             r.ping()
             checks["redis"] = "ok"
         except Exception:
@@ -139,7 +139,7 @@ def register_meta_routes(app: Flask) -> None:
             healthy = False
 
         try:
-            repo = web_app.get_repository()
+            repo: ReportStore = deps.get_repository()
             repo.list_recent_symbols(limit=1)
             checks["database"] = "ok"
         except Exception:

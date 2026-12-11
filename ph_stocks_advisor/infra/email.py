@@ -239,14 +239,16 @@ def build_report_email(
     score: int | None,
     summary: str,
     report_url: str,
+    record: object | None = None,
 ) -> tuple[str, str]:
     """Build ``(subject, html)`` for a completed-analysis notification.
 
     Formatted like the in-app report page: the Tala verdict panel (band word,
     score, avoid→buy meter) followed by the same sections the app renders,
-    through the same ``parse_sections`` + ``_body_to_html`` pipeline.
+    through the same ``inspect_report_sections`` / ``parse_sections`` +
+    ``_body_to_html`` pipeline.
     """
-    from ph_stocks_advisor.export.formatter import parse_sections
+    from ph_stocks_advisor.export.formatter import inspect_report_sections, parse_sections
     from ph_stocks_advisor.export.html import _body_to_html
 
     band, color, meter_pct = _band_and_color(verdict, score)
@@ -261,7 +263,23 @@ def build_report_email(
         </td>"""
 
     sections_html = []
-    for title, body in parse_sections(summary or ""):
+    if record is not None:
+        inspection = inspect_report_sections(record)
+        if inspection.warnings:
+            warn_items = "".join(f"<li>{_html.escape(w)}</li>" for w in inspection.warnings)
+            sections_html.append(f"""\
+      <div style="border:1px solid {_WAIT};background:#fffbeb;border-radius:6px;margin-top:16px;padding:12px 14px;">
+        <p style="{_KICKER}color:#b45309;margin:0 0 6px;">Attention — Incomplete or Degraded Analysis</p>
+        <ul style="{_FONT}font-size:13px;line-height:1.5;margin:0;padding-left:18px;color:{_INK};">{warn_items}</ul>
+      </div>""")
+        section_pairs = [
+            (f"{sec.title} [{sec.badge}]" if sec.status != "complete" else sec.title, sec.body)
+            for sec in inspection.sections
+        ]
+    else:
+        section_pairs = parse_sections(summary or "")
+
+    for title, body in section_pairs:
         if title.lower().startswith("verdict"):
             continue  # the verdict panel is the single place the verdict appears
         rendered = _body_to_html(body).replace("<p></p>", "")

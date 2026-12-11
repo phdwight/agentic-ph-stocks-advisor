@@ -49,7 +49,7 @@ def _fetch_suspension(symbol: str) -> SuspensionInfo:
 
         return fetch_suspension_info(symbol)
     except Exception as exc:  # pragma: no cover
-        logger.debug("PSE EDGE suspension lookup unavailable for %s: %s", symbol, exc)
+        logger.warning("PSE EDGE suspension lookup unavailable for %s: %s", symbol, exc)
         return SuspensionInfo(symbol=symbol, trading_status="Open", is_suspended=False)
 
 

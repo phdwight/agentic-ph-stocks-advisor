@@ -66,8 +66,9 @@ class Settings:
     # ``llm_temperature`` to a model that still supports it (e.g. gpt-4o).
     openai_send_temperature: bool = _env("OPENAI_SEND_TEMPERATURE", "false").lower() in ("1", "true", "yes", "on")
     # Anthropic models reject a caller-set max_tokens default of 1024 for long
-    # structured output — give the consolidator room. OpenAI ignores this.
-    llm_max_tokens: int = int(_env("LLM_MAX_TOKENS", "4096"))
+    # structured output — give the consolidator ample room for full 8-section
+    # REIT reports inside JSON without mid-response truncation. OpenAI ignores this.
+    llm_max_tokens: int = int(_env("LLM_MAX_TOKENS", "8192"))
 
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
