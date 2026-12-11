@@ -486,3 +486,57 @@ class TestNormalizeSymbolAndProtocols:
             }
         )
         assert pr.base_report_id == 7
+
+    def test_sqlite_repository_normalizes_symbols_at_boundaries(self, tmp_path):
+        from ph_stocks_advisor.infra.repository import HoldingRecord, PortfolioReportRecord
+
+        repo = SQLiteReportRepository(str(tmp_path / "norm.db"))
+        repo.initialize()
+        try:
+            saved_id = repo.save(
+                ReportRecord(
+                    id=None,
+                    symbol=" tel.ps ",
+                    verdict="BUY",
+                    summary="ok",
+                    price_section="p",
+                    dividend_section="d",
+                    movement_section="m",
+                    valuation_section="v",
+                    controversy_section="c",
+                )
+            )
+            latest = repo.get_latest_by_symbol("TEL.PS")
+            assert latest is not None
+            assert latest.id == saved_id
+            assert latest.symbol == "TEL"
+            assert len(repo.list_by_symbol(" tel.ps ")) == 1
+
+            repo.add_user_symbol("ada@example.com", " tel.ps ")
+            assert [r.symbol for r in repo.list_user_symbols("ada@example.com")] == ["TEL"]
+
+            repo.save_holding(HoldingRecord(user_id="ada@example.com", symbol=" tel.ps ", shares=50.0, avg_cost=1200.0))
+            fetched_holding = repo.get_holding("ada@example.com", "TEL.PS")
+            assert fetched_holding is not None
+            assert fetched_holding.symbol == "TEL"
+
+            pr_id = repo.save_portfolio_report(
+                PortfolioReportRecord(
+                    id=None,
+                    user_id="ada@example.com",
+                    symbol=" tel.ps ",
+                    shares=50.0,
+                    avg_cost=1200.0,
+                    analysis="Hold",
+                    base_report_id=saved_id,
+                )
+            )
+            fetched_pr = repo.get_portfolio_report("ada@example.com", "TEL.PS")
+            assert fetched_pr is not None
+            assert fetched_pr.id == pr_id
+            assert fetched_pr.symbol == "TEL"
+
+            repo.delete_holding("ada@example.com", "TEL.PS")
+            assert repo.get_holding("ada@example.com", "TEL") is None
+        finally:
+            repo.close()

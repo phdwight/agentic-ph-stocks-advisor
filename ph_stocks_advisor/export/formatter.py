@@ -15,14 +15,19 @@ abstraction, never on a concrete format implementation.
 from __future__ import annotations
 
 import abc
+import logging
 import re
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from ph_stocks_advisor.data.models import normalize_symbol
 from ph_stocks_advisor.infra.config import _parse_tz, get_repository, get_settings
 from ph_stocks_advisor.infra.repository import ReportRecord
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Disclaimer & data-source attribution (shared by every output format)
@@ -91,6 +96,9 @@ _KNOWN_HEADINGS = re.compile(
     r"|Valuation\s+Analysis"
     r"|Controversy(?:\s*/\s*Risk|\s+and\s+Risk)?\s+Analysis"
     r"|Risk\s+Analysis"
+    r"|Sentiment(?:\s*/\s*Global\s+Events|\s+and\s+Global\s+Events)?\s+Analysis"
+    r"|Global\s+Events\s+Analysis"
+    r"|Why\s+This\s+Verdict"
     r"|Verdict"
     r")\s*:?\s*$",
     re.IGNORECASE,
@@ -248,6 +256,177 @@ def _neutralise_verdict_section(title: str, body: str) -> tuple[str, str] | None
     if not cleaned:
         return None
     return (_RATIONALE_TITLE, cleaned)
+
+
+# ---------------------------------------------------------------------------
+# Report section completeness inspection & specialist fallback recovery
+# ---------------------------------------------------------------------------
+
+SPECIALIST_DIMENSIONS: tuple[tuple[str, str, str], ...] = (
+    ("price", "Price Analysis", "price_section"),
+    ("dividend", "Dividend Analysis", "dividend_section"),
+    ("movement", "Price Movement Analysis", "movement_section"),
+    ("valuation", "Valuation Analysis", "valuation_section"),
+    ("controversy", "Controversy / Risk Analysis", "controversy_section"),
+    ("sentiment", "Sentiment / Global Events Analysis", "sentiment_section"),
+)
+
+
+@dataclass(frozen=True)
+class SectionView:
+    """A rendered report section with explicit quality/completeness metadata."""
+
+    title: str
+    body: str
+    status: str = "complete"  # "complete" | "fallback" | "no-data" | "degraded"
+    badge: str = "Complete"
+
+
+@dataclass(frozen=True)
+class ReportInspection:
+    """Complete section list (with recovered fallbacks) and surfaced warnings."""
+
+    sections: list[SectionView]
+    warnings: list[str]
+
+
+def classify_section_dimension(title: str) -> str | None:
+    """Map a section heading to one of the six canonical specialist dimensions."""
+    tl = title.strip().lower()
+    if "summary" in tl or "executive" in tl or "why" in tl or tl.startswith("verdict"):
+        return None
+    if "price" in tl and "movement" not in tl:
+        return "price"
+    if "dividend" in tl:
+        return "dividend"
+    if "movement" in tl or "trend" in tl:
+        return "movement"
+    if "valuation" in tl or "fair value" in tl:
+        return "valuation"
+    if "controversy" in tl or "risk" in tl:
+        return "controversy"
+    if "sentiment" in tl or "global" in tl or "macro" in tl:
+        return "sentiment"
+    return None
+
+
+def classify_body_status(body: str) -> tuple[str, str]:
+    """Return ``(status_key, badge_label)`` inferred from a section's body text."""
+    upper = body.upper()
+    lower = body.lower()
+    if "SECTION MISSING" in upper:
+        return "degraded", "Missing"
+    if "NARRATIVE UNAVAILABLE" in upper or ("DATA UNAVAILABLE" in upper and "temporary error" in lower):
+        return "degraded", "Degraded"
+    if "DATA UNAVAILABLE" in upper:
+        return "no-data", "No Data"
+    return "complete", "Complete"
+
+
+def _dedupe_warnings(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        clean = item.strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+def inspect_report_sections(record: Any, *, log_anomalies: bool = False) -> ReportInspection:
+    """Parse ``record.summary``, recover any omitted specialist sections, and
+    collect human-readable warnings for every degraded or missing element.
+
+    Unlike a ``len(sections) <= 1`` check, this inspects every one of the six
+    canonical specialist dimensions individually so partial/truncated summaries
+    never silently hide saved specialist outputs or errors.
+    """
+    warnings: list[str] = list(getattr(record, "warnings", None) or [])
+    parsed = parse_sections(getattr(record, "summary", "") or "")
+
+    views: list[SectionView] = []
+    for title, body in parsed:
+        status, badge = classify_body_status(body)
+        views.append(SectionView(title=title, body=body, status=status, badge=badge))
+        if status == "degraded":
+            warnings.append(f"{title} encountered a retrieval or AI generation error during this run.")
+        elif status == "no-data":
+            warnings.append(f"{title} had no data on record and was excluded from the verdict score.")
+
+    present_dims = {classify_section_dimension(v.title) for v in views} - {None}
+    specialist_cols = [
+        (dim, canon_title, (getattr(record, attr, "") or "").strip())
+        for dim, canon_title, attr in SPECIALIST_DIMENSIONS
+    ]
+    has_any_specialist_col = any(bool(col_body) for _, _, col_body in specialist_cols)
+
+    # Insert recovered/missing specialist cards right before "Why This Verdict"
+    # when that rationale card is present, otherwise append in canonical order.
+    insert_at = next(
+        (idx for idx, v in enumerate(views) if "why" in v.title.lower()),
+        len(views),
+    )
+
+    recovered_titles: list[str] = []
+    missing_titles: list[str] = []
+    for dim, canon_title, col_body in specialist_cols:
+        if dim in present_dims:
+            continue
+        if col_body:
+            b_status, b_badge = classify_body_status(col_body)
+            if b_status == "complete":
+                views.insert(insert_at, SectionView(canon_title, col_body, "fallback", "Fallback"))
+                recovered_titles.append(canon_title)
+            else:
+                views.insert(insert_at, SectionView(canon_title, col_body, b_status, b_badge))
+                if b_status == "degraded":
+                    warnings.append(
+                        f"{canon_title} encountered a retrieval or AI generation error and was excluded from scoring."
+                    )
+                else:
+                    warnings.append(f"{canon_title} had no data on record and was excluded from the verdict score.")
+            insert_at += 1
+        elif has_any_specialist_col:
+            views.insert(
+                insert_at,
+                SectionView(
+                    canon_title,
+                    f"SECTION MISSING: {canon_title} was not produced during this run. "
+                    "Re-run the analysis to regenerate.",
+                    "degraded",
+                    "Missing",
+                ),
+            )
+            missing_titles.append(canon_title)
+            insert_at += 1
+
+    if recovered_titles:
+        warnings.append(
+            f"Consolidated summary omitted {', '.join(recovered_titles)}; showing raw specialist output below."
+        )
+    if missing_titles:
+        warnings.append(f"Missing specialist section(s): {', '.join(missing_titles)}.")
+    if has_any_specialist_col and len(parsed) >= 2 and not any("why" in v.title.lower() for v in views):
+        warnings.append(
+            "Consolidated summary omitted the 'Why This Verdict' rationale section (output may have been truncated)."
+        )
+
+    final_warnings = _dedupe_warnings(warnings)
+    if log_anomalies and final_warnings:
+        logger.warning(
+            "Report quality issues detected for %s (id=%s): %s",
+            getattr(record, "symbol", "?"),
+            getattr(record, "id", "?"),
+            " | ".join(final_warnings),
+        )
+    return ReportInspection(sections=views, warnings=final_warnings)
+
+
+def build_report_sections(record: Any) -> list[tuple[str, str]]:
+    """Return ``(title, body)`` section pairs with any omitted specialist
+    sections recovered from *record*."""
+    return [(sec.title, sec.body) for sec in inspect_report_sections(record).sections]
 
 
 # ---------------------------------------------------------------------------

@@ -19,7 +19,11 @@ from __future__ import annotations
 
 from ph_stocks_advisor.export.formatter import (
     OutputFormatter,
+    ReportInspection,
+    SectionView,
+    build_report_sections,
     export_cli,
+    inspect_report_sections,
     parse_sections,
 )
 from ph_stocks_advisor.export.html import HtmlFormatter
@@ -29,7 +33,11 @@ __all__ = [
     "OutputFormatter",
     "PdfFormatter",
     "HtmlFormatter",
+    "ReportInspection",
+    "SectionView",
+    "build_report_sections",
     "export_cli",
+    "inspect_report_sections",
     "parse_sections",
     "get_formatter",
     "FORMATTER_REGISTRY",

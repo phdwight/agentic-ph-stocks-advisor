@@ -11,6 +11,7 @@ import sqlite3
 import threading
 from datetime import UTC, datetime
 
+from ph_stocks_advisor.data.models import normalize_symbol
 from ph_stocks_advisor.infra.repository import (
     AbstractReportRepository,
     HoldingRecord,
@@ -63,11 +64,11 @@ class SQLiteReportRepository(AbstractReportRepository):
             INSERT INTO reports
                 (symbol, verdict, summary, price_section, dividend_section,
                  movement_section, valuation_section, controversy_section,
-                 sentiment_section, score, movement_monthly_prices, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 sentiment_section, score, movement_monthly_prices, warnings, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                record.symbol,
+                normalize_symbol(record.symbol),
                 record.verdict,
                 record.summary,
                 record.price_section,
@@ -78,6 +79,7 @@ class SQLiteReportRepository(AbstractReportRepository):
                 record.sentiment_section,
                 record.score,
                 json.dumps(record.movement_monthly_prices),
+                json.dumps(record.warnings),
                 record.created_at.isoformat() if record.created_at else datetime.now(tz=UTC).isoformat(),
             ),
         )
@@ -94,7 +96,7 @@ class SQLiteReportRepository(AbstractReportRepository):
         conn = self._get_conn()
         row = conn.execute(
             "SELECT * FROM reports WHERE symbol = ? ORDER BY created_at DESC LIMIT 1",
-            (symbol.upper(),),
+            (normalize_symbol(symbol),),
         ).fetchone()
         return self._row_to_record(row) if row else None
 
@@ -102,7 +104,7 @@ class SQLiteReportRepository(AbstractReportRepository):
         conn = self._get_conn()
         rows = conn.execute(
             "SELECT * FROM reports WHERE symbol = ? ORDER BY created_at DESC LIMIT ?",
-            (symbol.upper(), limit),
+            (normalize_symbol(symbol), limit),
         ).fetchall()
         return [self._row_to_record(r) for r in rows]
 
@@ -133,7 +135,7 @@ class SQLiteReportRepository(AbstractReportRepository):
             INSERT OR IGNORE INTO user_symbols (user_id, symbol, created_at)
             VALUES (?, ?, ?)
             """,
-            (user_id, symbol.upper(), datetime.now(tz=UTC).isoformat()),
+            (user_id, normalize_symbol(symbol), datetime.now(tz=UTC).isoformat()),
         )
         conn.commit()
 
@@ -291,7 +293,7 @@ class SQLiteReportRepository(AbstractReportRepository):
             """,
             (
                 holding.user_id,
-                holding.symbol.upper(),
+                normalize_symbol(holding.symbol),
                 holding.shares,
                 holding.avg_cost,
                 holding.updated_at.isoformat(),
@@ -303,7 +305,7 @@ class SQLiteReportRepository(AbstractReportRepository):
         conn = self._get_conn()
         row = conn.execute(
             "SELECT * FROM holdings WHERE user_id = ? AND symbol = ?",
-            (user_id, symbol.upper()),
+            (user_id, normalize_symbol(symbol)),
         ).fetchone()
         return row_to_holding(row) if row is not None else None
 
@@ -311,7 +313,7 @@ class SQLiteReportRepository(AbstractReportRepository):
         conn = self._get_conn()
         conn.execute(
             "DELETE FROM holdings WHERE user_id = ? AND symbol = ?",
-            (user_id, symbol.upper()),
+            (user_id, normalize_symbol(symbol)),
         )
         conn.commit()
 
@@ -338,7 +340,7 @@ class SQLiteReportRepository(AbstractReportRepository):
             """,
             (
                 record.user_id,
-                record.symbol.upper(),
+                normalize_symbol(record.symbol),
                 record.shares,
                 record.avg_cost,
                 record.analysis,
@@ -362,6 +364,6 @@ class SQLiteReportRepository(AbstractReportRepository):
             WHERE user_id = ? AND symbol = ?
             ORDER BY created_at DESC LIMIT 1
             """,
-            (user_id, symbol.upper()),
+            (user_id, normalize_symbol(symbol)),
         ).fetchone()
         return row_to_portfolio_report(row) if row is not None else None

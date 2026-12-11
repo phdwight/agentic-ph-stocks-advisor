@@ -66,11 +66,36 @@
 
   <!-- ── Agent cards ───────────────────────────────────────────────── -->
   <section class="agent-grid" data-movement-prices='{{ (movement_monthly_prices or []) | tojson }}' data-report-date="{{ record.created_at.isoformat() if record.created_at else '' }}">
-    {% for title, body in sections %}
+    {% if report_warnings %}
+    <div role="status" class="report-warning-banner bp lead">
+      <div class="report-warning-hd">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <h2>Attention — Incomplete or Degraded Analysis</h2>
+      </div>
+      <ul class="report-warning-list">
+        {% for w in report_warnings %}
+        <li>{{ w }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+    {% set render_items = section_views if section_views is defined else sections %}
+    {% for item in render_items %}
+      {% if section_views is defined %}
+        {% set title = item.title %}
+        {% set body = item.body %}
+        {% set sec_status = item.status %}
+        {% set sec_badge = item.badge %}
+      {% else %}
+        {% set title = item[0] %}
+        {% set body = item[1] %}
+        {% set sec_status = 'complete' %}
+        {% set sec_badge = 'Complete' %}
+      {% endif %}
       {% if not title.lower().startswith('verdict') %}
         {% set tl = title.lower() %}
         {% set is_lead = 'summary' in tl or 'executive' in tl %}
-        <article class="agent-card bp{% if is_lead %} lead{% endif %}">
+        <article class="agent-card bp{% if is_lead %} lead{% endif %}{% if sec_status != 'complete' %} is-{{ sec_status }}{% endif %}">
           <div class="agent-hd">
             {% if is_lead %}
               <span class="section-icon section-icon-summary" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
@@ -90,6 +115,9 @@
             {% elif 'controversy' in tl or 'risk' in tl %}
               <span class="section-icon section-icon-risk" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#D85E52" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
               {% set role = 'Risk' %}
+            {% elif 'sentiment' in tl or 'global' in tl or 'macro' in tl %}
+              <span class="section-icon section-icon-summary" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+              {% set role = 'Market mood' %}
             {% elif 'why' in tl %}
               <span class="section-icon section-icon-summary" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3D8A7E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
               {% set role = 'Rationale' %}
@@ -101,7 +129,7 @@
               <span class="agent-name">{{ title }}</span>
               <span class="agent-role">{{ role }}</span>
             </span>
-            <span class="agent-tag">Complete</span>
+            <span class="agent-tag agent-tag-{{ sec_status }}">{{ sec_badge }}</span>
           </div>
           <div class="section-body">
             {{ body | md_to_html }}

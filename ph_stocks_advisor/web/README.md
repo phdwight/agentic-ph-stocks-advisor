@@ -4,12 +4,13 @@
 Defines the Flask web application factory, HTTP/SSE routes for stock and portfolio analysis, authentication blueprints (Microsoft Entra ID, Google OAuth2, and WebAuthn/FIDO2 passkey + emailed OTP), Redis-backed SSE progress streaming, atomic PHT-aligned daily rate limiting, Celery application/tasks, and custom Gunicorn gevent worker.
 
 ## Interface
-- `[app.py:create_app]` - Flask application factory that configures sessions, database schema init, `ProxyFix`, Jinja globals/filters/context processors, blueprints (`auth_bp`, `passkey_bp`, `portfolio_bp`), security/CSRF hooks, and registers meta/analysis route modules.
+- `[app.py:create_app]` - Flask application factory that configures sessions, database schema init, `ProxyFix`, Jinja globals/filters/context processors, builds `WebDeps`, registers blueprints (`auth_bp`, `passkey_bp`, `create_portfolio_blueprint(deps)`), security/CSRF hooks, and meta/analysis route modules.
+- `[runtime.py:WebDeps]` - Frozen runtime dependency container injected into route modules plus shared Redis inflight-lock helpers (`claim_base_inflight`, `get_base_inflight`, `register_base_inflight_task`, `set_chained_base_inflight`, `clear_base_inflight`, `clear_base_inflight_by_task`, `set_portfolio_inflight`, `get_portfolio_inflight`, `clear_portfolio_inflight`).
 - `[app.py:main]` - CLI entry point (`ph-advisor-web`) launching either Flask's built-in debug server (`--debug`) or Gunicorn `WSGIApplication` configured via `WEB_WORKERS`, `WEB_THREADS`, `WEB_WORKER_CLASS`, `WEB_WORKER_CONNECTIONS`, and `WEB_TIMEOUT`.
 - Public & Core Routes (`[meta_routes.py:register_meta_routes]`, `[analysis_routes.py:register_analysis_routes]`):
   - `[meta_routes.py]`: `version_json` (`GET /version.json`), `version` (`GET /version`), `disclaimer` (`GET /disclaimer`), `offline` (`GET /offline`), `manifest` (`GET /manifest.webmanifest`), `service_worker` (`GET /sw.js`), `healthz` (`GET /healthz`).
   - `[analysis_routes.py]`: `index` (`GET /`), `analyse` (`POST /analyse`), `status` (`GET /status/<task_id>`), `stream` (`GET /stream/<task_id>`), `cancel` (`POST /cancel/<task_id>`), `report` (`GET /report/<symbol>`), `history` (`GET /history/<symbol>`), `report_by_id` (`GET /report-by-id/<int:report_id>`).
-- Portfolio Blueprint (`[portfolio_routes.py:portfolio_bp]`, elevated users only):
+- Portfolio Blueprint (`[portfolio_routes.py:create_portfolio_blueprint]`, elevated users only):
   - `get_holding` (`GET /api/holdings/<symbol>`), `save_holding` (`POST /api/holdings/<symbol>`), `delete_holding` (`DELETE /api/holdings/<symbol>`), `portfolio_analyse` (`POST /api/portfolio-analyse/<symbol>`), `get_portfolio_report` (`GET /api/portfolio-report/<symbol>`).
 - Authentication Blueprint (`[auth.py:auth_bp]`):
   - `[auth.py:_safe_redirect_url]`, `[auth.py:get_current_user]`, `[auth.py:login_required]`, `[auth.py:is_elevated_user]`, `[auth.py:elevated_required]`.

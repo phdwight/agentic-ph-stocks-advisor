@@ -558,13 +558,9 @@ class ConsolidationResponse(BaseModel):
         description="Final investment verdict. Must be exactly BUY or NOT BUY.",
     )
     justification: str = Field(
-        description="One-sentence justification for the verdict.",
-    )
-    summary: str = Field(
         description=(
-            "The full investment report in markdown format, including "
-            "executive summary, bullet-pointed sections for each analysis "
-            "area, and the verdict line."
+            "One-sentence justification for the verdict written in ASD-STE100 "
+            "Simplified Technical English (active voice, 25 words or fewer)."
         ),
     )
     price_score: int | None = Field(
@@ -584,6 +580,14 @@ class ConsolidationResponse(BaseModel):
     )
     sentiment_score: int | None = Field(
         default=None, ge=0, le=100, description="Sentiment/global-events sub-score, 0-100 per the rubric."
+    )
+    summary: str = Field(
+        description=(
+            "The full investment report in Markdown format written in ASD-STE100 "
+            "Simplified Technical English, including the executive summary, "
+            "bullet-pointed sections for each analysis area, and the 'Why This "
+            "Verdict' section (containing no verdict label)."
+        ),
     )
 
 
@@ -624,11 +628,13 @@ class FinalReport(BaseModel):
     valuation_section: str = ""
     controversy_section: str = ""
     sentiment_section: str = ""
-    # 1-year daily close series (up to 365 trading days) captured at analysis
-    # time, so the report's trend line is a snapshot of the run rather than a
-    # later live fetch. ``None`` entries mark suspended trading days with no
-    # trades. Field/column name kept as-is for DB compatibility.
+    # 1-year daily close snapshot for the trend line; ``None`` entries mark
+    # suspended trading days with no trades. Field/column name kept as-is for
+    # DB compatibility.
     movement_monthly_prices: list[float | None] = Field(default_factory=list)
+    # Run-time quality warnings (data gaps, consolidation fallback/truncation,
+    # omitted sections/scores) surfaced loudly in logs and rendered reports.
+    warnings: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

@@ -14,16 +14,20 @@ from __future__ import annotations
 import logging
 
 from ph_stocks_advisor.web.celery_app import celery_app
+from ph_stocks_advisor.web.runtime import clear_base_inflight, clear_portfolio_inflight
 
 logger = logging.getLogger(__name__)
 
-# Redis key prefixes — must match the ones in app.py.
-_INFLIGHT_PREFIX = "analysis:inflight:"
-_INFLIGHT_TASK_PREFIX = "analysis:task:"
-_PORTFOLIO_INFLIGHT_PREFIX = "portfolio:inflight:"
 
-
-def _email_report(symbol: str, verdict: str, score: int | None, summary: str, user_id: str) -> None:
+def _email_report(
+    symbol: str,
+    verdict: str,
+    score: int | None,
+    summary: str,
+    user_id: str,
+    *,
+    record=None,
+) -> None:
     """Email the finished analysis to the user who requested it.
 
     Best-effort by design: the report is already saved and visible in the app,
@@ -49,6 +53,7 @@ def _email_report(symbol: str, verdict: str, score: int | None, summary: str, us
             score=score,
             summary=summary,
             report_url=f"{base_url}/report/{symbol}",
+            record=record,
         )
         get_email_sender().send(to=user_id, subject=subject, html=html)
     except Exception:
@@ -60,11 +65,7 @@ def _clear_inflight_lock(symbol: str, task_id: str | None = None) -> None:
     from ph_stocks_advisor.infra.config import get_redis
 
     try:
-        r = get_redis()
-        keys_to_delete = [f"{_INFLIGHT_PREFIX}{symbol}"]
-        if task_id:
-            keys_to_delete.append(f"{_INFLIGHT_TASK_PREFIX}{task_id}")
-        r.delete(*keys_to_delete)
+        clear_base_inflight(get_redis(), symbol, task_id)
     except Exception:
         logger.debug("Could not clear inflight lock for %s", symbol, exc_info=True)
 
@@ -125,13 +126,23 @@ def analyse_stock(self, symbol: str, user_id: str = "anonymous") -> dict:
         record = ReportRecord.from_final_report(report)
         report_id = repo.save(record)
 
-        logger.info(
-            "Analysis for %s complete — verdict=%s, score=%s, report_id=%d",
-            symbol,
-            report.verdict.value,
-            report.score,
-            report_id,
-        )
+        if report.warnings:
+            logger.warning(
+                "Analysis for %s completed WITH WARNINGS — verdict=%s, score=%s, report_id=%d, warnings=%s",
+                symbol,
+                report.verdict.value,
+                report.score,
+                report_id,
+                " | ".join(report.warnings),
+            )
+        else:
+            logger.info(
+                "Analysis for %s complete — verdict=%s, score=%s, report_id=%d",
+                symbol,
+                report.verdict.value,
+                report.score,
+                report_id,
+            )
         publish_progress(
             task_id,
             STEP_SAVING,
@@ -140,13 +151,15 @@ def analyse_stock(self, symbol: str, user_id: str = "anonymous") -> dict:
             verdict=report.verdict.value,
             score=report.score,
             report_id=report_id,
+            warnings=report.warnings,
         )
-        _email_report(symbol, report.verdict.value, report.score, report.summary, user_id)
+        _email_report(symbol, report.verdict.value, report.score, report.summary, user_id, record=record)
         return {
             "symbol": symbol,
             "verdict": report.verdict.value,
             "score": report.score,
             "report_id": report_id,
+            "warnings": report.warnings,
         }
     except Exception as exc:
         from ph_stocks_advisor.infra.llm_errors import friendly_llm_error
@@ -265,8 +278,6 @@ def portfolio_analyse_stock(
         try:
             from ph_stocks_advisor.infra.config import get_redis
 
-            r = get_redis()
-            pf_key = f"{_PORTFOLIO_INFLIGHT_PREFIX}{user_id}:{symbol}"
-            r.delete(pf_key)
+            clear_portfolio_inflight(get_redis(), user_id, symbol)
         except Exception:
             logger.debug("Could not clear portfolio inflight lock for %s", symbol)

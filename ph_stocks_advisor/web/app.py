@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import secrets
 import tomllib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
@@ -27,11 +27,20 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from ph_stocks_advisor.export.html import _body_to_html
 from ph_stocks_advisor.infra import trading_calendar
-from ph_stocks_advisor.infra.config import get_redis, get_repository, get_settings  # noqa: F401
+from ph_stocks_advisor.infra.config import get_redis, get_repository, get_settings
 from ph_stocks_advisor.web.auth import auth_bp, get_current_user
-from ph_stocks_advisor.web.rate_limit import get_remaining as rl_get_remaining  # noqa: F401
-from ph_stocks_advisor.web.rate_limit import release as rl_release  # noqa: F401
-from ph_stocks_advisor.web.rate_limit import reserve as rl_reserve  # noqa: F401
+from ph_stocks_advisor.web.rate_limit import get_remaining as rl_get_remaining
+from ph_stocks_advisor.web.rate_limit import release as rl_release
+from ph_stocks_advisor.web.rate_limit import reserve as rl_reserve
+from ph_stocks_advisor.web.runtime import (
+    CUTOFF_HOUR_PHT,
+    INFLIGHT_PREFIX,
+    INFLIGHT_TASK_PREFIX,
+    INFLIGHT_TTL,
+    PHT,
+    PORTFOLIO_INFLIGHT_PREFIX,
+    WebDeps,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,19 +121,13 @@ def _asset_rev() -> str:
 # Last substantive revision of the disclaimer page — update when the text changes.
 _DISCLAIMER_UPDATED = "26 July 2026"
 
-# Philippine Stock Exchange timezone (UTC+8).
-_PHT = timezone(timedelta(hours=8))
-# Daily cutoff hour in PHT — reports generated before this are stale.
-_CUTOFF_HOUR_PHT = 15  # 3:00 PM
-
-# Redis key prefix for in-flight analysis dedup locks.
-_INFLIGHT_PREFIX = "analysis:inflight:"
-# Reverse mapping: task_id -> symbol, for O(1) cancel lookup.
-_INFLIGHT_TASK_PREFIX = "analysis:task:"
-# Portfolio in-flight lock: portfolio:inflight:{user}:{symbol} -> task_id
-_PORTFOLIO_INFLIGHT_PREFIX = "portfolio:inflight:"
-# How long the lock lives before auto-expiring (seconds).
-_INFLIGHT_TTL = 10 * 60  # 10 minutes
+# Backward-compatible aliases for constants owned by web.runtime.
+_PHT = PHT
+_CUTOFF_HOUR_PHT = CUTOFF_HOUR_PHT
+_INFLIGHT_PREFIX = INFLIGHT_PREFIX
+_INFLIGHT_TASK_PREFIX = INFLIGHT_TASK_PREFIX
+_PORTFOLIO_INFLIGHT_PREFIX = PORTFOLIO_INFLIGHT_PREFIX
+_INFLIGHT_TTL = INFLIGHT_TTL
 
 
 def _last_cutoff() -> datetime:
@@ -270,15 +273,36 @@ def create_app() -> Flask:
     app.jinja_env.globals["verdict_chip"] = _verdict_chip
     app.jinja_env.globals["disclaimer_updated"] = _DISCLAIMER_UPDATED
 
+    # Build explicit runtime dependencies (dynamic lambdas preserve module-level test patches).
+    deps = WebDeps(
+        get_settings=lambda: get_settings(),
+        get_repository=lambda: get_repository(),
+        get_redis=lambda: get_redis(),
+        is_market_open=lambda: trading_calendar.is_market_open(),
+        next_close_label=lambda: trading_calendar.next_close_label(),
+        next_trading_close=lambda: trading_calendar.next_trading_close(),
+        is_past_cutoff=lambda: _is_past_cutoff(),
+        last_cutoff=lambda: _last_cutoff(),
+        next_cutoff=lambda: _next_cutoff(),
+        cutoff_label=lambda: _cutoff_label(),
+        is_report_fresh=lambda record, cutoff=None: _is_report_fresh(record, cutoff),
+        app_version=lambda: _app_version(),
+        asset_rev=lambda: _asset_rev(),
+        render_markdown_html=lambda text: _body_to_html(text),
+        reserve_quota=lambda r, uid, lim: rl_reserve(r, uid, lim),
+        release_quota=lambda r, uid: rl_release(r, uid),
+        get_remaining_quota=lambda r, uid, lim: rl_get_remaining(r, uid, lim),
+    )
+
     # Register domain blueprints and route groups.
     app.register_blueprint(auth_bp)
     from ph_stocks_advisor.web.analysis_routes import register_analysis_routes
     from ph_stocks_advisor.web.meta_routes import register_meta_routes
     from ph_stocks_advisor.web.passkey import passkey_bp
-    from ph_stocks_advisor.web.portfolio_routes import portfolio_bp
+    from ph_stocks_advisor.web.portfolio_routes import create_portfolio_blueprint
 
     app.register_blueprint(passkey_bp)
-    app.register_blueprint(portfolio_bp)
+    app.register_blueprint(create_portfolio_blueprint(deps))
 
     # ------------------------------------------------------------------
     # Security headers (CWE-693)
@@ -414,8 +438,8 @@ def create_app() -> Flask:
             grouped[-1]["stocks"].append(r)
         return {"sidebar_history": grouped}
 
-    register_meta_routes(app)
-    register_analysis_routes(app)
+    register_meta_routes(app, deps)
+    register_analysis_routes(app, deps)
 
     return app
 

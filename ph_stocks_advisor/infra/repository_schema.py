@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS reports (
     sentiment_section TEXT NOT NULL DEFAULT '',
     score           INTEGER,
     movement_monthly_prices TEXT NOT NULL DEFAULT '[]',
+    warnings        TEXT    NOT NULL DEFAULT '[]',
     created_at      TEXT    NOT NULL
 );
 """
@@ -113,6 +114,8 @@ def initialize_sqlite_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE reports ADD COLUMN score INTEGER")
     if "movement_monthly_prices" not in cols:
         conn.execute("ALTER TABLE reports ADD COLUMN movement_monthly_prices TEXT NOT NULL DEFAULT '[]'")
+    if "warnings" not in cols:
+        conn.execute("ALTER TABLE reports ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'")
 
     ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
     if "disclaimer_version" not in ucols:
@@ -140,6 +143,7 @@ CREATE TABLE IF NOT EXISTS reports (
     sentiment_section   TEXT        NOT NULL DEFAULT '',
     score               INTEGER,
     movement_monthly_prices TEXT    NOT NULL DEFAULT '[]',
+    warnings            TEXT        NOT NULL DEFAULT '[]',
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 """
@@ -232,6 +236,10 @@ _PG_MIGRATIONS_SQL = [
     """
     ALTER TABLE reports
         ADD COLUMN IF NOT EXISTS movement_monthly_prices TEXT NOT NULL DEFAULT '[]';
+    """,
+    """
+    ALTER TABLE reports
+        ADD COLUMN IF NOT EXISTS warnings TEXT NOT NULL DEFAULT '[]';
     """,
 ]
 

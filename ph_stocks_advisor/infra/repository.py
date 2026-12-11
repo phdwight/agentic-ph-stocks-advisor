@@ -180,6 +180,7 @@ class ReportRecord:
         created_at: datetime | None = None,
         score: int | None = None,
         movement_monthly_prices: list[float | None] | None = None,
+        warnings: list[str] | None = None,
     ) -> None:
         self.id = id
         self.symbol = symbol
@@ -197,6 +198,9 @@ class ReportRecord:
         # 1-year daily close snapshot for the trend line; empty for legacy
         # rows saved before the snapshot was captured (trend line stays blank).
         self.movement_monthly_prices = movement_monthly_prices or []
+        # Run-time quality warnings captured during generation (data gaps,
+        # consolidation fallback/truncation, omitted sections or sub-scores).
+        self.warnings = list(warnings) if warnings else []
 
     @classmethod
     def from_final_report(cls, report: FinalReport) -> ReportRecord:
@@ -213,6 +217,7 @@ class ReportRecord:
             sentiment_section=report.sentiment_section,
             score=report.score,
             movement_monthly_prices=report.movement_monthly_prices,
+            warnings=report.warnings,
         )
 
     def __repr__(self) -> str:

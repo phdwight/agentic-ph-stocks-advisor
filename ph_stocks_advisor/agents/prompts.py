@@ -5,7 +5,32 @@ Single Responsibility: only stores prompt text.
 Open/Closed: new agents can add prompts without modifying existing ones.
 """
 
-PRICE_ANALYSIS_PROMPT = """\
+STE100_WRITING_STANDARD = """\
+**WRITING STANDARD — ASD-STE100 (Simplified Technical English):**
+Use ASD-STE100 as the primary writing standard so every sentence is clear and
+unambiguous for retail investors:
+- **Active voice and simple tenses:** Write in the active voice using simple
+  present, simple past, or simple future tense (e.g. "Net income increased by
+  12%", not "An increase of 12% was recorded"). Avoid passive voice and complex
+  modal chains.
+- **Short, single-idea sentences:** Keep descriptive sentences to 25 words or
+  fewer (and action instructions to 20 words or fewer). State one main idea per
+  sentence and keep paragraphs to 6 sentences or fewer.
+- **One word, one meaning — no idioms or market slang:** Use direct, literal
+  words (increase, decrease, drop, above, below, support, resistance, risk). Do
+  NOT use metaphors, idioms, cliches, or market slang (e.g. avoid "headwinds",
+  "tailwinds", "bloodbath", "freefall", "knife-catching", or "cushion the blow").
+- **Approved financial terms and noun-cluster limit:** Use consistent PSE and
+  equity-analysis nouns (current price, 52-week high, 52-week low, fair value,
+  P/E ratio, P/B ratio, dividend yield, payout ratio, free cash flow, ex-date,
+  payment date, drawdown, REIT, NAV, WALE). Limit noun clusters to at most 3
+  consecutive nouns.
+- **Explicit figures and units:** State exact numbers, percentages, dates, and
+  Philippine peso (₱) amounts instead of vague qualifiers ("somewhat", "fairly",
+  "significantly" without data)."""
+
+PRICE_ANALYSIS_PROMPT = (
+    """\
 You are a Philippine stock market analyst specialising in price analysis.
 Today's date is **{today}**.
 
@@ -28,10 +53,16 @@ Given the following price data for **{symbol}**, write a concise analysis
 Data:
 {data}
 
-Respond in plain English. Do NOT give a buy/not-buy verdict yet.
 """
+    + STE100_WRITING_STANDARD
+    + """
 
-DIVIDEND_ANALYSIS_PROMPT = """\
+Do NOT give a buy/not-buy verdict yet.
+"""
+)
+
+DIVIDEND_ANALYSIS_PROMPT = (
+    """\
 You are a Philippine stock market analyst specialising in dividends.
 Today's date is **{today}**.
 
@@ -99,10 +130,16 @@ stable, or decreasing rate over time).
 Data:
 {data}
 
-Respond in plain English. Do NOT give a buy/not-buy verdict yet.
 """
+    + STE100_WRITING_STANDARD
+    + """
 
-MOVEMENT_ANALYSIS_PROMPT = """\
+Do NOT give a buy/not-buy verdict yet.
+"""
+)
+
+MOVEMENT_ANALYSIS_PROMPT = (
+    """\
 You are a Philippine stock market analyst specialising in technical price movement.
 Today's date is **{today}**.
 
@@ -150,10 +187,16 @@ Given the 1-year price movement data for **{symbol}**, write a concise analysis
 Data:
 {data}
 
-Respond in plain English. Do NOT give a buy/not-buy verdict yet.
 """
+    + STE100_WRITING_STANDARD
+    + """
 
-SENTIMENT_ANALYSIS_PROMPT = """\
+Do NOT give a buy/not-buy verdict yet.
+"""
+)
+
+SENTIMENT_ANALYSIS_PROMPT = (
+    """\
 You are a Philippine stock market analyst specialising in market sentiment
 and global macro-risk assessment.
 Today's date is **{today}**.
@@ -199,10 +242,16 @@ Given the following global-events data, write a concise analysis
 Data:
 {data}
 
-Respond in plain English. Do NOT give a buy/not-buy verdict yet.
 """
+    + STE100_WRITING_STANDARD
+    + """
 
-VALUATION_ANALYSIS_PROMPT = """\
+Do NOT give a buy/not-buy verdict yet.
+"""
+)
+
+VALUATION_ANALYSIS_PROMPT = (
+    """\
 You are a Senior Equity Research Analyst covering the Philippine stock market,
 with deep specialisation in the **Philippine REIT sector**.
 Today's date is **{today}**.
@@ -282,10 +331,16 @@ Adjust the weighted Fair Value by up to +/- 10% based on:
 Data:
 {data}
 
-Respond in plain English. Do NOT give a buy/not-buy verdict yet.
 """
+    + STE100_WRITING_STANDARD
+    + """
 
-CONTROVERSY_ANALYSIS_PROMPT = """\
+Do NOT give a buy/not-buy verdict yet.
+"""
+)
+
+CONTROVERSY_ANALYSIS_PROMPT = (
+    """\
 You are a Philippine stock market risk analyst.
 Today's date is **{today}**.
 
@@ -306,15 +361,22 @@ Given the following anomaly / risk data for **{symbol}**, write a concise analys
 Data:
 {data}
 
-Respond in plain English. Do NOT give a buy/not-buy verdict yet.
 """
+    + STE100_WRITING_STANDARD
+    + """
 
-CONSOLIDATION_PROMPT = """\
+Do NOT give a buy/not-buy verdict yet.
+"""
+)
+
+CONSOLIDATION_PROMPT = (
+    """\
 You are a senior Philippine stock market financial advisor.
 Today's date is **{today}**.
 
 Below are specialist analyses for **{symbol}**. Synthesise them into a single,
-clear investment report written in plain English for a retail investor.
+clear investment report written in ASD-STE100 (Simplified Technical English)
+for a retail investor.
 
 **Price Analysis:**
 {price_analysis}
@@ -395,11 +457,19 @@ Your report MUST include:
    - If the stock is NOT BUY, suggest what price level would make it
      more attractive.
    Do NOT create a separate section for entry price — it lives in this table.
-2. Brief **bullet-pointed** sections for each of the six analysis areas.
-   Each section should have 3-6 bullet points starting with "- ".
+2. Brief **bullet-pointed** sections for ALL six analysis areas using these
+   exact bold headings in order (do NOT omit or merge any section):
+   - **Price Analysis**
+   - **Dividend Analysis**
+   - **Price Movement Analysis**
+   - **Valuation Analysis**
+   - **Controversy / Risk Analysis**
+   - **Sentiment / Global Events Analysis**
+   Each section MUST have 3-6 bullet points starting with "- ".
    Do NOT write paragraphs for these — keep each bullet to one or two sentences.
-3. A short **Why This Verdict** section (2-4 bullets) explaining the
-   reasoning behind your assessment.
+3. A short **Why This Verdict** section (using the exact heading
+   **Why This Verdict**, 2-4 bullets) explaining the reasoning behind your
+   assessment.
    **NEVER write a verdict label anywhere in the summary text** — no "BUY",
    "NOT BUY", "Verdict:", or a bold heading naming one. The app displays the
    recommendation once, from a 0-100 score you do not compute, so any label
@@ -462,10 +532,13 @@ Your output will be captured as structured data:
   ``movement_score``, ``controversy_score``, ``sentiment_score``:
   the six 0–100 integers per the rubric above
 
-Use plain, jargon-free English that any Filipino retail investor can understand.
 """
+    + STE100_WRITING_STANDARD
+    + "\n"
+)
 
-PORTFOLIO_ANALYSIS_PROMPT = """\
+PORTFOLIO_ANALYSIS_PROMPT = (
+    """\
 You are a senior Philippine stock market financial advisor providing
 **personalised portfolio guidance** to an elevated investor.
 Today's date is **{today}**.
@@ -529,6 +602,10 @@ End with a **one-line summary** in this exact format:
 Begin the note with a header line:
 **Portfolio Advisory for {symbol} — {today}**
 
-Use plain, jargon-free English that any Filipino retail investor can
-understand. Reference specific numbers (prices, shares, P/L) throughout.
 """
+    + STE100_WRITING_STANDARD
+    + """
+
+Reference specific numbers (prices, shares, P/L) throughout.
+"""
+)

@@ -1,11 +1,12 @@
 # agents
 
 ## Overview
-Implements the LLM-driven analysis layer of the PH Stocks Advisor, providing six domain-specific `SpecialistAgent` subclasses that fetch MCP market data and narrate it, a `ConsolidatorAgent` that synthesizes specialist narratives and weighted sub-scores into a `FinalReport`, a `PortfolioAgent` for personalized holding advisories, and the prompt templates governing all agent instructions.
+Implements the LLM-driven analysis layer of the PH Stocks Advisor, providing six domain-specific `SpecialistAgent` subclasses that fetch MCP market data and narrate it, a `ConsolidatorAgent` that synthesizes specialist narratives and weighted sub-scores into a `FinalReport`, a `PortfolioAgent` for personalized holding advisories, and the prompt templates governing all agent instructions (with ASD-STE100 Simplified Technical English as the primary report writing standard).
 
 ## Interface
 - `[consolidator.py:ConsolidatorAgent]` - Agent initialized with a `BaseChatModel` whose `run(state: AdvisorState) -> FinalReport` method synthesizes six specialist analyses into a unified `FinalReport` with a derived `Verdict`, summary, and 0–100 score.
 - `[portfolio.py:PortfolioAgent]` - Agent initialized with a `BaseChatModel` whose `run(*, symbol, shares, avg_cost, current_price, base_report, sentiment_context, user_id, session_id) -> str` method generates a markdown-formatted personalized hold/accumulate/trim advisory note.
+- `[prompts.py:STE100_WRITING_STANDARD]` - Shared ASD-STE100 (Simplified Technical English) writing-rules block embedded across all specialist, consolidation, and portfolio prompt templates.
 - `[prompts.py:PRICE_ANALYSIS_PROMPT]` - Prompt template for 52-week range, momentum, and price catalyst analysis.
 - `[prompts.py:DIVIDEND_ANALYSIS_PROMPT]` - Prompt template for dividend yield, income/FCF sustainability, Philippine REIT payout rules (RA 9856), and PSE EDGE dividend declarations.
 - `[prompts.py:MOVEMENT_ANALYSIS_PROMPT]` - Prompt template for 1-year price trend, max drawdown (>10% threshold), candlestick patterns, and multi-period performance.

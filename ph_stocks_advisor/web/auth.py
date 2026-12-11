@@ -36,7 +36,7 @@ from flask import (
 )
 
 from ph_stocks_advisor.infra.config import get_repository, get_settings
-from ph_stocks_advisor.infra.repository import UserRecord
+from ph_stocks_advisor.infra.repository import UserRecord, UserStore
 
 logger = logging.getLogger(__name__)
 
@@ -264,7 +264,7 @@ def callback():
 
     # Persist user in the database (upsert).
     try:
-        repo = get_repository()
+        repo: UserStore = get_repository()
         repo.save_user(
             UserRecord(
                 oid=session["user"]["oid"],
@@ -392,7 +392,7 @@ def google_callback():
 
     # Persist user in the database (upsert).
     try:
-        repo = get_repository()
+        repo: UserStore = get_repository()
         repo.save_user(
             UserRecord(
                 oid=session["user"]["oid"],

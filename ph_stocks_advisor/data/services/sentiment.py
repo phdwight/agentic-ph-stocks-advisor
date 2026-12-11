@@ -7,7 +7,6 @@ Single Responsibility: only handles global-events and sentiment data.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 
 from ph_stocks_advisor.data.models import BSPKeyRates, SentimentInfo, normalize_symbol
@@ -21,19 +20,22 @@ def _fetch_profile_context(symbol: str) -> tuple[str, bool]:
     ``is_reit`` must reach the agent payload explicitly (never inferred by
     the LLM — see the REIT-classification contract).
     """
-    with contextlib.suppress(Exception):
+    try:
         from ph_stocks_advisor.data.clients.dragonfi import fetch_stock_profile
 
         profile = fetch_stock_profile(symbol)
         if profile:
             return str(profile.get("sector", "")), bool(profile.get("isREIT", False))
+    except Exception as exc:
+        logger.warning("DragonFi profile lookup failed for %s: %s", symbol, exc)
     # DragonFi outage — REIT status from the PSE EDGE company registry
     # (registry data, never LLM-inferred); unknown maps to False.
     try:
         from ph_stocks_advisor.data.clients.pse_edge import is_reit_from_edge
 
         return "", is_reit_from_edge(symbol) is True
-    except Exception:
+    except Exception as exc:
+        logger.warning("PSE EDGE REIT lookup failed for %s: %s", symbol, exc)
         return "", False
 
 
@@ -44,7 +46,7 @@ def _fetch_official_bsp_rates() -> BSPKeyRates:
 
         return fetch_bsp_key_rates()
     except Exception as exc:
-        logger.debug("Official BSP key rates unavailable: %s", exc)
+        logger.warning("Official BSP key rates unavailable: %s", exc)
         return BSPKeyRates()
 
 
@@ -55,7 +57,7 @@ def _fetch_bsp_rate() -> str:
 
         return search_bsp_rate()
     except Exception as exc:
-        logger.debug("BSP rate search unavailable: %s", exc)
+        logger.warning("BSP rate search unavailable: %s", exc)
         return ""
 
 
@@ -66,7 +68,7 @@ def _fetch_global_events_news(symbol: str) -> str:
 
         return search_global_events(symbol)
     except Exception as exc:
-        logger.debug("Global events search unavailable for %s: %s", symbol, exc)
+        logger.warning("Global events search unavailable for %s: %s", symbol, exc)
         return ""
 
 
@@ -89,6 +91,8 @@ def fetch_sentiment_info(symbol: str) -> SentimentInfo:
     tavily_bsp = _fetch_bsp_rate()
 
     bsp_rate = "\n\n".join(part for part in (official_bsp.summary, tavily_bsp) if part)
+    if not global_news and not bsp_rate:
+        logger.warning("All sentiment macro and news sources returned empty data for %s", symbol)
     peso_usd_rate = ""
     if official_bsp.usd_php_rate is not None:
         date_suffix = f" (as of {official_bsp.as_of_date})" if official_bsp.as_of_date else ""

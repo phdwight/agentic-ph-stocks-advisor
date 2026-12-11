@@ -2341,6 +2341,66 @@ dialog.ios-sheet-dialog[open] {
   flex: none;
 }
 
+.agent-tag-fallback,
+.agent-tag-no-data {
+  background: var(--amber-bg);
+  color: var(--amber-text);
+  border: 1px solid var(--wait-tint);
+}
+
+.agent-tag-degraded {
+  background: var(--crimson-bg);
+  color: var(--crimson-text);
+  border: 1px solid var(--sell-tint);
+}
+
+.agent-card.is-fallback,
+.agent-card.is-no-data {
+  border-color: var(--wait-tint);
+}
+
+.agent-card.is-degraded {
+  border-color: var(--sell-tint);
+}
+
+.report-warning-banner {
+  grid-column: 1 / -1;
+  background: var(--amber-bg);
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-lg);
+  padding: 1rem 1.25rem;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.report-warning-hd {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--amber-text);
+}
+
+.report-warning-hd h2 {
+  font-size: 0.92rem;
+  font-weight: 700;
+  margin: 0;
+  color: var(--amber-text);
+}
+
+.report-warning-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.report-warning-list li + li {
+  margin-top: 0.2rem;
+}
+
 /* Report / Document Sections */
 
 .report-section {

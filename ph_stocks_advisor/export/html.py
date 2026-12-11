@@ -17,7 +17,7 @@ from ph_stocks_advisor.export.formatter import (
     DISCLAIMER,
     OutputFormatter,
     format_timestamp,
-    parse_sections,
+    inspect_report_sections,
 )
 from ph_stocks_advisor.infra.repository import ReportRecord
 
@@ -229,12 +229,22 @@ class HtmlFormatter(OutputFormatter):
         badge_cls = "buy" if is_buy else "not-buy"
         ts = format_timestamp(record.created_at)
 
+        inspection = inspect_report_sections(record)
         sections_html: list[str] = []
-        for title, body in parse_sections(record.summary or ""):
-            body = body.strip()
-            if not body or title.lower().startswith("verdict"):
+        if inspection.warnings:
+            warn_items = "".join(f"<li>{_esc(w)}</li>" for w in inspection.warnings)
+            sections_html.append(
+                '<section style="border-left:4px solid #d97706;">\n'
+                "<h2>Attention — Incomplete or Degraded Analysis</h2>\n"
+                f"<ul>{warn_items}</ul>\n</section>"
+            )
+        for sec in inspection.sections:
+            body = sec.body.strip()
+            if not body or sec.title.lower().startswith("verdict"):
                 continue
-            sections_html.append(f"<section>\n<h2>{_esc(title)}</h2>\n{_body_to_html(body)}\n</section>")
+            badge_note = f" [{_esc(sec.badge)}]" if sec.status != "complete" else ""
+            heading_html = f"<h2>{_esc(sec.title)}{badge_note}</h2>"
+            sections_html.append(f"<section>\n{heading_html}\n{_body_to_html(body)}\n</section>")
 
         html_str = f"""\
 <!DOCTYPE html>

@@ -29,11 +29,11 @@ Domain service layer that orchestrates external data clients (DragonFi, PSE EDGE
 - `[valuation.py:_discount_pct]` - Computes `round(((fair_value - current_price) / fair_value) * 100, 2)` when `fair_value > 0` (positive = undervalued, negative = overvalued), else `0.0`.
 
 ## Side Effects
-- `[controversy.py:fetch_controversy_info]` - Performs network I/O via `fetch_pse_edge_ohlcv` (PSE EDGE), `fetch_stock_news` (DragonFi), reads global settings via `get_settings()`, and logs debug messages on OHLCV failure via `logger.debug`.
+- `[controversy.py:fetch_controversy_info]` - Performs network I/O via `fetch_pse_edge_ohlcv` (PSE EDGE), `fetch_stock_news` (DragonFi), reads global settings via `get_settings()`, and logs warnings on OHLCV/suspension failure via `logger.warning`.
 - `[dividend.py:fetch_dividend_info]` - Performs network I/O via DragonFi (`fetch_stock_profile`, `fetch_annual_income_trends`, `fetch_annual_cashflow_trends`) and PSE EDGE (`fetch_recent_dividend_declarations`, `fetch_company_dividend_announcements`, `fetch_annual_financials`, `is_reit_from_edge`), and emits warnings via `logger.warning` on client failures or missing dividend data.
 - `[movement.py:fetch_price_movement]` - Performs network I/O via `fetch_pse_edge_ohlcv` (PSE EDGE), `fetch_stock_profile` (DragonFi), and `fetch_tradingview_snapshot` (TradingView), reads settings via `get_settings()`, and logs fallback transitions via `logger.info`.
 - `[price.py:fetch_stock_price]` - Performs network I/O via `fetch_stock_profile` (DragonFi) and fallback `fetch_stock_snapshot` (PSE EDGE), reads settings via `get_settings()` in `detect_price_catalysts`, and logs fallback/failure warnings via `logger.warning`.
-- `[sentiment.py:fetch_sentiment_info]` - Performs network I/O via DragonFi (`fetch_stock_profile`), PSE EDGE (`is_reit_from_edge`), and Tavily (`search_global_events`, `search_bsp_rate`), logging search failures via `logger.debug`.
+- `[sentiment.py:fetch_sentiment_info]` - Performs network I/O via DragonFi (`fetch_stock_profile`), PSE EDGE (`is_reit_from_edge`), and Tavily (`search_global_events`, `search_bsp_rate`), logging upstream failures and empty macro/news results via `logger.warning`.
 - `[valuation.py:fetch_fair_value]` - Performs network I/O via DragonFi (`fetch_stock_profile`, `fetch_security_valuation`) and fallback PSE EDGE (`fetch_stock_snapshot`, `fetch_annual_financials`, `is_reit_from_edge`), and logs warnings via `logger.warning` when falling back or when valuation data is unavailable.
 
 ## Verification

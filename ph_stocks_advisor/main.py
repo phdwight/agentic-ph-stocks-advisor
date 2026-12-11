@@ -34,6 +34,10 @@ def _print_report(report: FinalReport) -> None:
     print(f"\n{border}")
     print(f"  PHILIPPINE STOCK ADVISOR — {report.symbol}")
     print(border)
+    if report.warnings:
+        print("\n⚠️  REPORT QUALITY WARNINGS:")
+        for warning in report.warnings:
+            print(f"   - {warning}")
     print(f"\n{report.summary}")
     print(f"\n{border}")
     print(f"  VERDICT:  {report.verdict.value}")

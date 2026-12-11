@@ -171,3 +171,96 @@ class TestExtractVerdict:
     def test_case_insensitive(self):
         assert ConsolidatorAgent._extract_verdict("**verdict: not buy**") == Verdict.NOT_BUY
         assert ConsolidatorAgent._extract_verdict("**Verdict: Buy**") == Verdict.BUY
+
+
+# ---------------------------------------------------------------------------
+# Unmasked failure, truncation, and omitted-section diagnostics
+# ---------------------------------------------------------------------------
+
+
+class TestConsolidatorDiagnostics:
+    """Failures and truncations must be logged as ERROR/WARNING and surfaced in report.warnings."""
+
+    def test_structured_output_none_logs_error_and_records_warning(
+        self,
+        sample_advisor_state: AdvisorState,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        import logging
+        from unittest.mock import MagicMock
+
+        from langchain_core.messages import AIMessage
+
+        inner = MagicMock()
+        inner.invoke.return_value = None  # simulates truncated structured JSON parse returning None
+        llm = MagicMock()
+        llm.with_structured_output.return_value = inner
+        llm.invoke.return_value = AIMessage(content="**Executive Summary:**\nPartial text.")
+
+        with caplog.at_level(logging.WARNING):
+            report = ConsolidatorAgent(llm).run(sample_advisor_state)
+
+        assert any(r.levelno == logging.ERROR and "ConsolidationResponse" in r.message for r in caplog.records)
+        assert any("incomplete output" in w.lower() or "token limit" in w.lower() for w in report.warnings)
+
+    def test_structured_output_parse_exception_logs_error_and_records_warning(
+        self,
+        sample_advisor_state: AdvisorState,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        import logging
+        from unittest.mock import MagicMock
+
+        from langchain_core.messages import AIMessage
+
+        inner = MagicMock()
+        inner.invoke.side_effect = ValueError("Invalid JSON: EOF while parsing string")
+        llm = MagicMock()
+        llm.with_structured_output.return_value = inner
+        llm.invoke.return_value = AIMessage(
+            content="**Executive Summary:**\nPartial text.",
+            response_metadata={"stop_reason": "max_tokens"},
+        )
+
+        with caplog.at_level(logging.WARNING):
+            report = ConsolidatorAgent(llm).run(sample_advisor_state)
+
+        assert any(
+            r.levelno == logging.ERROR and "Structured consolidation failed" in r.message for r in caplog.records
+        )
+        assert any(r.levelno == logging.ERROR and "token limit" in r.message for r in caplog.records)
+        assert any("token limit" in w.lower() and "truncated" in w.lower() for w in report.warnings)
+
+    def test_omitted_specialist_sections_warn_in_logs_and_report(
+        self,
+        sample_advisor_state: AdvisorState,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        import logging
+
+        partial_summary = (
+            "**Executive Summary**\nAREIT summary.\n\n"
+            "**Price Analysis**\n- Near low.\n\n"
+            "**Dividend Analysis**\n- High yield.\n\n"
+            "**Price Movement Analysis**\n- Downtrend.\n\n"
+            "**Valuation Analysis**\n- Below fair value.\n"
+        )
+        response = ConsolidationResponse(
+            verdict=Verdict.NOT_BUY,
+            justification="Downtrend and macro risk.",
+            price_score=30,
+            valuation_score=60,
+            dividend_score=65,
+            movement_score=20,
+            controversy_score=50,
+            sentiment_score=25,
+            summary=partial_summary,
+        )
+        with caplog.at_level(logging.WARNING):
+            report = ConsolidatorAgent(make_structured_mock_llm(response)).run(sample_advisor_state)
+
+        assert any(
+            r.levelno == logging.WARNING and "Sentiment / Global Events Analysis" in r.message for r in caplog.records
+        )
+        assert any("Sentiment / Global Events Analysis" in w for w in report.warnings)
+        assert any("Controversy / Risk Analysis" in w for w in report.warnings)

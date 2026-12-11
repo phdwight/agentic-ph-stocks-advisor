@@ -16,7 +16,7 @@ from ph_stocks_advisor.export.formatter import (
     DISCLAIMER,
     OutputFormatter,
     format_timestamp,
-    parse_sections,
+    inspect_report_sections,
 )
 from ph_stocks_advisor.infra.repository import ReportRecord
 
@@ -188,12 +188,17 @@ class PdfFormatter(OutputFormatter):
         pdf.cell(0, 8, f"Generated: {ts}", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(4)
 
-        # Sections
-        for title, body in parse_sections(record.summary or ""):
-            body = body.strip()
-            if not body or title.lower().startswith("verdict"):
+        # Sections (with recovered specialist sections & warnings)
+        inspection = inspect_report_sections(record)
+        if inspection.warnings:
+            warn_body = "\n".join(f"- {w}" for w in inspection.warnings)
+            _write_section(pdf, "Attention - Incomplete or Degraded Analysis", warn_body)
+        for sec in inspection.sections:
+            body = sec.body.strip()
+            if not body or sec.title.lower().startswith("verdict"):
                 continue
-            _write_section(pdf, title, body)
+            heading = f"{sec.title} [{sec.badge}]" if sec.status != "complete" else sec.title
+            _write_section(pdf, heading, body)
 
         return pdf.output()  # type: ignore[return-value]
 
