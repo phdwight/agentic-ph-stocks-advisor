@@ -3240,6 +3240,8 @@ dialog.modal-dialog[open] {
 /* Email verification & Sign-up consent */
 #pk-code-block { display: flex; flex-direction: column; gap: 0.6rem; }
 .code-hint { font-size: 0.84rem; line-height: 1.45; color: var(--text-secondary); }
+.code-timer { font-size: 0.8rem; font-family: var(--font-mono); color: var(--text-muted); margin: -0.2rem 0 0; }
+.code-timer.is-expired { color: var(--crimson-text); font-family: var(--font-sans); font-weight: 500; }
 #pk-code { text-align: center; letter-spacing: 0.4em; font-family: var(--font-mono); }
 #pk-code:placeholder-shown { letter-spacing: normal; font-family: var(--font-sans); }
 

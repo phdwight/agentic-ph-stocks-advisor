@@ -208,3 +208,27 @@ def test_email_report_never_raises_on_unexpected_errors(
 
 def test_email_report_tolerates_a_none_user_id() -> None:
     _email_report("TEL", "BUY", 70, "summary", None)  # type: ignore[arg-type]  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# Code email builders
+# ---------------------------------------------------------------------------
+
+
+def test_login_code_email_formats_one_minute_singular() -> None:
+    from ph_stocks_advisor.infra.email import build_login_code_email
+
+    subject, html = build_login_code_email(code="123456", expires_minutes=1)
+    assert "123456" in subject
+    assert "123456" in html
+    assert "1 minute" in html
+    assert "1 minutes" not in html
+    assert "only be used once" in html
+
+
+def test_verification_code_email_formats_plural_minutes() -> None:
+    from ph_stocks_advisor.infra.email import build_verification_email
+
+    subject, html = build_verification_email(code="654321", expires_minutes=10)
+    assert "654321" in subject
+    assert "10 minutes" in html

@@ -71,7 +71,9 @@ def passkey_app(monkeypatch, tmp_path):
     monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
 
     import ph_stocks_advisor.infra.config as cfg
+    from ph_stocks_advisor.web.passkey import _reset_login_code_guards
 
+    _reset_login_code_guards()
     cfg._reset_repository()
     cfg.get_settings.cache_clear()
     s = cfg.get_settings()
@@ -85,6 +87,7 @@ def passkey_app(monkeypatch, tmp_path):
 
     yield create_app()
 
+    _reset_login_code_guards()
     cfg._reset_repository()
     cfg.get_settings.cache_clear()
 
@@ -160,11 +163,15 @@ def _request_code(client, mail: RecordingSender, email: str, hdr: dict[str, str]
 
 def _login_code(client, mail: RecordingSender, email: str, hdr: dict[str, str]) -> dict:
     """Run ``login/begin`` for a passkey-less email; return its JSON plus the
-    emailed ``code``. Clears the sign-in resend cooldown first."""
+    emailed ``code``. Clears session and per-email resend cooldowns first."""
     import re
+
+    from ph_stocks_advisor.web.passkey import _LOGIN_CODE_STORE_LOCK, _LOGIN_EMAIL_COOLDOWNS, _email_digest
 
     with client.session_transaction() as sess:
         sess.pop("pk_lc_sent_at", None)
+    with _LOGIN_CODE_STORE_LOCK:
+        _LOGIN_EMAIL_COOLDOWNS.pop(_email_digest(email.strip().lower()), None)
     resp = client.post("/auth/passkey/login/begin", json={"email": email}, headers=hdr)
     assert resp.status_code == 200, resp.get_json()
     data = resp.get_json()
@@ -208,8 +215,9 @@ def test_disabled_returns_404(monkeypatch, tmp_path):
     s.google_client_id = ""
     client = create_app().test_client()
 
-    resp = client.post("/auth/passkey/login/begin", json={"email": "x@y.com"})
-    assert resp.status_code == 404
+    for url in ("/auth/passkey/login/begin", "/auth/passkey/login/send-code", "/auth/passkey/login/verify-code"):
+        resp = client.post(url, json={"email": "x@y.com", "code": "123456"})
+        assert resp.status_code == 404, url
 
     cfg._reset_repository()
     cfg.get_settings.cache_clear()
@@ -265,7 +273,7 @@ def test_login_complete_unknown_credential_is_generic_401(pk_client):
 
 
 # ---------------------------------------------------------------------------
-# Sign-in by emailed one-time code (accounts without a passkey)
+# Sign-in by emailed 1-minute single-use code (no passkey / fallback)
 # ---------------------------------------------------------------------------
 
 
@@ -356,31 +364,448 @@ def test_login_begin_reuses_a_recent_code_instead_of_resending(pk_client, mail):
     assert len(mail.sent) == 1
 
 
-def test_login_resend_is_throttled_and_refuses_passkey_accounts(pk_client, mail):
+def test_login_resend_is_throttled(pk_client, mail):
     hdr = _csrf(pk_client)
     _login_code(pk_client, mail, "nobody@example.com", hdr)
     resp = pk_client.post("/auth/passkey/login/send-code", json={"email": "nobody@example.com"}, headers=hdr)
     assert resp.status_code == 429
-
-    _seed_user_with_credential("known@example.com")
-    resp = pk_client.post("/auth/passkey/login/send-code", json={"email": "known@example.com"}, headers=hdr)
-    assert resp.status_code == 400
-    assert resp.get_json()["use_passkey"] is True
+    assert resp.get_json()["retry_after"] >= 1
     assert len(mail.sent) == 1
 
 
-def test_login_code_refused_once_the_account_has_a_passkey(pk_client, mail):
-    _seed_user_without_passkey("later@example.com", oid="passkey:later")
+def test_login_send_code_fallback_allows_passkey_accounts(pk_client, mail):
+    """When a passkey-enabled account cannot find its passkey on the current
+    device, ``login/send-code`` emails a 1-minute single-use fallback code,
+    clears the pending WebAuthn challenge, and signs the user into their
+    existing account."""
+    import re
+
+    _seed_user_with_credential("known@example.com", oid="passkey:known")
     hdr = _csrf(pk_client)
-    code = _login_code(pk_client, mail, "later@example.com", hdr)["code"]
-    _seed_user_with_credential("later@example.com", oid="passkey:later")  # passkey added meanwhile
+
+    # First, login/begin still tries WebAuthn first and sets pk_auth_chal.
+    begin = pk_client.post("/auth/passkey/login/begin", json={"email": "known@example.com"}, headers=hdr)
+    assert begin.status_code == 200
+    assert "challenge" in begin.get_json()
+    assert mail.sent == []
+
+    # Device has no passkey -> client falls back to login/send-code.
+    fallback = pk_client.post(
+        "/auth/passkey/login/send-code",
+        json={"email": "known@example.com", "fallback": True},
+        headers=hdr,
+    )
+    assert fallback.status_code == 200, fallback.get_json()
+    body = fallback.get_json()
+    assert body["ok"] is True and body["otp"] is True and body["sent"] is True
+    assert body["new_account"] is False
+    assert body["expires_in"] == 60
+    with pk_client.session_transaction() as sess:
+        assert "pk_auth_chal" not in sess
+
+    to, subject, html = mail.sent[-1]
+    assert to == "known@example.com"
+    assert "sign-in code" in subject
+    assert "1 minute" in html and "1 minutes" not in html
+    match = re.search(r"\b(\d{6})\b", html)
+    assert match
+    code = match.group(1)
+
+    # Repeating fallback within cooldown reuses the live code without re-sending.
+    repeat = pk_client.post(
+        "/auth/passkey/login/send-code",
+        json={"email": "known@example.com", "fallback": True},
+        headers=hdr,
+    )
+    assert repeat.status_code == 200
+    assert repeat.get_json()["sent"] is False
+    assert 1 <= repeat.get_json()["expires_in"] <= 60
+    assert len(mail.sent) == 1
+
+    # Completing login with the emailed code signs into the existing passkey account.
+    verify = pk_client.post(
+        "/auth/passkey/login/verify-code",
+        json={"email": "known@example.com", "code": code},
+        headers=hdr,
+    )
+    assert verify.status_code == 200, verify.get_json()
+    with pk_client.session_transaction() as sess:
+        assert sess["user"]["oid"] == "passkey:known"
+        assert sess["user"]["provider"] == "email"
+        assert "pk_lc_codes" not in sess
+
+
+def test_login_code_expires_at_exact_one_minute_boundary(pk_client, mail, monkeypatch):
+    """Login passcodes are valid strictly under 60 seconds and expire at 60.0s."""
+    clock = {"now": 1_700_000_000.0}
+    monkeypatch.setattr("ph_stocks_advisor.web.passkey._now_ts", lambda: clock["now"])
+
+    _seed_user_without_passkey("timed@example.com")
+    hdr = _csrf(pk_client)
+    data = _login_code(pk_client, mail, "timed@example.com", hdr)
+    assert data["expires_in"] == 60
+    assert "1 minute" in mail.sent[-1][2]
+    assert "1 minutes" not in mail.sent[-1][2]
+
+    # Exactly 60.0 seconds later -> expired!
+    clock["now"] += 60.0
     resp = pk_client.post(
-        "/auth/passkey/login/verify-code", json={"email": "later@example.com", "code": code}, headers=hdr
+        "/auth/passkey/login/verify-code",
+        json={"email": "timed@example.com", "code": data["code"]},
+        headers=hdr,
     )
     assert resp.status_code == 400
-    assert resp.get_json()["use_passkey"] is True
+    err = resp.get_json()
+    assert err.get("expired") is True
+    assert "expired" in err["error"].lower()
+
+
+def test_login_code_valid_within_one_minute(pk_client, mail, monkeypatch):
+    """A login passcode submitted at 59.9 seconds still succeeds."""
+    clock = {"now": 1_700_000_000.0}
+    monkeypatch.setattr("ph_stocks_advisor.web.passkey._now_ts", lambda: clock["now"])
+
+    _seed_user_without_passkey("ontime@example.com")
+    hdr = _csrf(pk_client)
+    code = _login_code(pk_client, mail, "ontime@example.com", hdr)["code"]
+
+    clock["now"] += 59.9
+    resp = pk_client.post(
+        "/auth/passkey/login/verify-code",
+        json={"email": "ontime@example.com", "code": code},
+        headers=hdr,
+    )
+    assert resp.status_code == 200, resp.get_json()
+
+
+def test_login_code_resend_after_expiry_succeeds_for_passkey_and_passkeyless(pk_client, mail, monkeypatch):
+    """Once the 60-second window expires, requesting a fresh code succeeds and
+    verifies cleanly for both passkeyless and passkey-enabled accounts."""
+    import re
+
+    clock = {"now": 1_700_000_000.0}
+    monkeypatch.setattr("ph_stocks_advisor.web.passkey._now_ts", lambda: clock["now"])
+
+    _seed_user_with_credential("passkeyuser@example.com", oid="passkey:u1")
+    hdr = _csrf(pk_client)
+
+    first = pk_client.post(
+        "/auth/passkey/login/send-code",
+        json={"email": "passkeyuser@example.com", "fallback": True},
+        headers=hdr,
+    )
+    assert first.status_code == 200
+    first_code = re.search(r"\b(\d{6})\b", mail.sent[-1][2]).group(1)  # type: ignore[union-attr]
+
+    # Wait 60 seconds -> first code expired and cooldown elapsed.
+    clock["now"] += 60.0
+    resend = pk_client.post(
+        "/auth/passkey/login/send-code",
+        json={"email": "passkeyuser@example.com"},
+        headers=hdr,
+    )
+    assert resend.status_code == 200, resend.get_json()
+    assert resend.get_json()["sent"] is True
+    assert resend.get_json()["expires_in"] == 60
+    second_code = re.search(r"\b(\d{6})\b", mail.sent[-1][2]).group(1)  # type: ignore[union-attr]
+
+    # Expired first code fails; fresh second code succeeds.
+    assert (
+        pk_client.post(
+            "/auth/passkey/login/verify-code",
+            json={"email": "passkeyuser@example.com", "code": first_code},
+            headers=hdr,
+        ).status_code
+        == 400
+    )
+    assert (
+        pk_client.post(
+            "/auth/passkey/login/verify-code",
+            json={"email": "passkeyuser@example.com", "code": second_code},
+            headers=hdr,
+        ).status_code
+        == 200
+    )
+
+
+def test_login_code_cannot_be_reused_even_via_cookie_replay(pk_client, mail):
+    """Replaying an older signed session cookie containing an already-used
+    login code must be rejected by the server-side single-use guard."""
+    _seed_user_without_passkey("replay@example.com")
+    hdr = _csrf(pk_client)
+    code = _login_code(pk_client, mail, "replay@example.com", hdr)["code"]
+
+    # Snapshot the pre-verification session state (simulates copying the cookie).
+    with pk_client.session_transaction() as sess:
+        snapshot = {k: sess[k] for k in list(sess.keys()) if k.startswith("pk_lc_")}
+
+    payload = {"email": "replay@example.com", "code": code}
+    assert pk_client.post("/auth/passkey/login/verify-code", json=payload, headers=hdr).status_code == 200
+
+    # Restore the old cookie state (as if an attacker replayed the cookie before expiry).
+    with pk_client.session_transaction() as sess:
+        sess.pop("user", None)
+        sess.update(snapshot)
+
+    replay = pk_client.post("/auth/passkey/login/verify-code", json=payload, headers=hdr)
+    assert replay.status_code == 400
     with pk_client.session_transaction() as sess:
         assert "user" not in sess
+
+
+def test_login_code_attempt_limit_defeats_cookie_replay(pk_client, mail):
+    """Replaying a snapshot cookie with ``pk_lc_attempts=0`` cannot bypass the
+    5-attempt lockout because failed guesses are counted server-side."""
+    _seed_user_without_passkey("brute@example.com")
+    hdr = _csrf(pk_client)
+    code = _login_code(pk_client, mail, "brute@example.com", hdr)["code"]
+    wrong = "000000" if code != "000000" else "111111"
+
+    with pk_client.session_transaction() as sess:
+        snapshot = {k: sess[k] for k in list(sess.keys()) if k.startswith("pk_lc_")}
+
+    for _ in range(5):
+        # Reset session cookie to attempts=0 before every guess.
+        with pk_client.session_transaction() as sess:
+            sess.update(snapshot)
+        assert (
+            pk_client.post(
+                "/auth/passkey/login/verify-code",
+                json={"email": "brute@example.com", "code": wrong},
+                headers=hdr,
+            ).status_code
+            == 400
+        )
+
+    # Even restoring attempts=0 and supplying the REAL code is now locked out!
+    with pk_client.session_transaction() as sess:
+        sess.update(snapshot)
+    resp = pk_client.post(
+        "/auth/passkey/login/verify-code",
+        json={"email": "brute@example.com", "code": code},
+        headers=hdr,
+    )
+    assert resp.status_code == 400
+
+
+def test_login_email_cooldown_blocks_cross_session_mail_bombing(passkey_app, mail):
+    """A fresh session cannot bypass the 60-second per-email cooldown to
+    mail-bomb a passkey account or exhaust the email provider quota."""
+    _seed_user_with_credential("target@example.com", oid="passkey:target")
+    client_a = passkey_app.test_client()
+    client_b = passkey_app.test_client()
+    hdr_a = _csrf(client_a)
+    hdr_b = _csrf(client_b)
+
+    first = client_a.post("/auth/passkey/login/send-code", json={"email": "target@example.com"}, headers=hdr_a)
+    assert first.status_code == 200
+    assert len(mail.sent) == 1
+
+    # Brand-new session targeting the same email within 60s -> 429!
+    second = client_b.post(
+        "/auth/passkey/login/send-code",
+        json={"email": "target@example.com", "fallback": True},
+        headers=hdr_b,
+    )
+    assert second.status_code == 429
+    assert second.get_json()["retry_after"] >= 1
+    assert len(mail.sent) == 1
+
+
+def test_login_lockout_inside_cooldown_returns_429_instead_of_reusing(pk_client, mail):
+    """Exhausting attempts inside cooldown must return 429 on login/begin and
+    fallback send-code rather than pretending the exhausted code is still live."""
+    _seed_user_without_passkey("locked@example.com")
+    hdr = _csrf(pk_client)
+    code = _login_code(pk_client, mail, "locked@example.com", hdr)["code"]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(5):
+        pk_client.post(
+            "/auth/passkey/login/verify-code", json={"email": "locked@example.com", "code": wrong}, headers=hdr
+        )
+
+    assert (
+        pk_client.post("/auth/passkey/login/begin", json={"email": "locked@example.com"}, headers=hdr).status_code
+        == 429
+    )
+    assert (
+        pk_client.post(
+            "/auth/passkey/login/send-code",
+            json={"email": "locked@example.com", "fallback": True},
+            headers=hdr,
+        ).status_code
+        == 429
+    )
+
+
+def test_login_send_code_fallback_different_email_inside_cooldown_is_429(pk_client, mail):
+    """Fallback send-code for a different email inside session cooldown returns 429."""
+    hdr = _csrf(pk_client)
+    _login_code(pk_client, mail, "first@example.com", hdr)
+    other = pk_client.post(
+        "/auth/passkey/login/send-code",
+        json={"email": "second@example.com", "fallback": True},
+        headers=hdr,
+    )
+    assert other.status_code == 429
+    assert len(mail.sent) == 1
+
+
+def test_login_code_uses_redis_atomic_guards(pk_client, mail, monkeypatch):
+    """When Redis is available, replay, attempt, and cooldown guards use Redis."""
+
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, tuple[str, int]] = {}
+
+        def get(self, key: str):
+            entry = self.store.get(key)
+            return entry[0] if entry else None
+
+        def set(self, key: str, value: str, *, nx: bool = False, ex: int | None = None):
+            if nx and key in self.store:
+                return False
+            self.store[key] = (str(value), ex or 0)
+            return True
+
+        def incr(self, key: str) -> int:
+            cur = int(self.store[key][0]) if key in self.store else 0
+            nxt = cur + 1
+            ttl = self.store[key][1] if key in self.store else 0
+            self.store[key] = (str(nxt), ttl)
+            return nxt
+
+        def expire(self, key: str, ttl: int) -> bool:
+            if key in self.store:
+                self.store[key] = (self.store[key][0], ttl)
+                return True
+            return False
+
+    fake = FakeRedis()
+    monkeypatch.setattr("ph_stocks_advisor.web.passkey.get_redis", lambda: fake)
+
+    _seed_user_without_passkey("redis@example.com")
+    hdr = _csrf(pk_client)
+    code = _login_code(pk_client, mail, "redis@example.com", hdr)["code"]
+
+    with pk_client.session_transaction() as sess:
+        snapshot = {k: sess[k] for k in list(sess.keys()) if k.startswith("pk_lc_")}
+
+    payload = {"email": "redis@example.com", "code": code}
+    assert pk_client.post("/auth/passkey/login/verify-code", json=payload, headers=hdr).status_code == 200
+    used_keys = {k: ttl for k, (_, ttl) in fake.store.items() if k.startswith("auth:login_code:used:")}
+    cooldown_keys = {k: ttl for k, (_, ttl) in fake.store.items() if k.startswith("auth:login_code:cooldown:")}
+    assert len(used_keys) == 1 and next(iter(used_keys.values())) >= 60
+    assert len(cooldown_keys) == 1 and next(iter(cooldown_keys.values())) == 60
+
+    with pk_client.session_transaction() as sess:
+        sess.pop("user", None)
+        sess.update(snapshot)
+
+    assert pk_client.post("/auth/passkey/login/verify-code", json=payload, headers=hdr).status_code == 400
+
+
+def test_login_code_resend_invalidates_previous_code_even_on_cookie_replay(pk_client, mail):
+    """Requesting a fresh login code immediately retires any earlier code —
+    including if an attacker replays the pre-resend session cookie."""
+    _seed_user_without_passkey("freshcode@example.com")
+    hdr = _csrf(pk_client)
+    code_a = _login_code(pk_client, mail, "freshcode@example.com", hdr)["code"]
+    with pk_client.session_transaction() as sess:
+        snapshot_a = {k: sess[k] for k in list(sess.keys()) if k.startswith("pk_lc_")}
+
+    code_b = _login_code(pk_client, mail, "freshcode@example.com", hdr)["code"]
+    assert code_a != code_b
+
+    # Earlier code must fail even with the restored pre-resend session cookie.
+    with pk_client.session_transaction() as sess:
+        snapshot_b = {k: sess[k] for k in list(sess.keys()) if k.startswith("pk_lc_")}
+        sess.update(snapshot_a)
+    assert (
+        pk_client.post(
+            "/auth/passkey/login/verify-code",
+            json={"email": "freshcode@example.com", "code": code_a},
+            headers=hdr,
+        ).status_code
+        == 400
+    )
+
+    # Newest code still succeeds.
+    with pk_client.session_transaction() as sess:
+        sess.update(snapshot_b)
+    assert (
+        pk_client.post(
+            "/auth/passkey/login/verify-code",
+            json={"email": "freshcode@example.com", "code": code_b},
+            headers=hdr,
+        ).status_code
+        == 200
+    )
+
+
+def test_login_code_concurrent_verify_allows_only_one_winner(passkey_app, mail):
+    """Two concurrent verify-code requests for the same code must yield
+    exactly one 200 success and one 400 rejection."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    _seed_user_without_passkey("race@example.com")
+    seed_client = passkey_app.test_client()
+    hdr = _csrf(seed_client)
+    code = _login_code(seed_client, mail, "race@example.com", hdr)["code"]
+    with seed_client.session_transaction() as sess:
+        snapshot = dict(sess)
+
+    def attempt() -> int:
+        c = passkey_app.test_client()
+        with c.session_transaction() as s:
+            s.update(snapshot)
+        resp = c.post(
+            "/auth/passkey/login/verify-code",
+            json={"email": "race@example.com", "code": code},
+            headers=hdr,
+        )
+        return resp.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: attempt(), range(2)))
+    assert sorted(results) == [200, 400]
+
+
+def test_login_code_endpoints_tolerate_malformed_json_types(pk_client, mail):
+    """Non-dict JSON bodies or non-string fields return 400 cleanly (never 500)
+    and do not crash after consuming a valid single-use code."""
+    hdr = _csrf(pk_client)
+    for url in ("/auth/passkey/login/begin", "/auth/passkey/login/send-code", "/auth/passkey/login/verify-code"):
+        assert pk_client.post(url, json=["not", "a", "dict"], headers=hdr).status_code == 400
+        assert pk_client.post(url, json={"email": 12345}, headers=hdr).status_code == 400
+
+    code = _login_code(pk_client, mail, "typed@example.com", hdr)["code"]
+    # Non-string name must not crash after consuming the code (falls back to email).
+    resp = pk_client.post(
+        "/auth/passkey/login/verify-code",
+        json={"email": "typed@example.com", "code": code, "name": 12345, "accept_disclaimer": True},
+        headers=hdr,
+    )
+    assert resp.status_code == 200, resp.get_json()
+
+
+def test_signup_code_remains_ten_minutes(pk_client, mail, monkeypatch):
+    """Registration verification codes still expire after 10 minutes (not 1)."""
+    clock = {"now": 1_700_000_000.0}
+    monkeypatch.setattr("ph_stocks_advisor.web.passkey._now_ts", lambda: clock["now"])
+
+    hdr = _csrf(pk_client)
+    code = _request_code(pk_client, mail, "signup10@example.com", hdr)
+    assert "10 minutes" in mail.sent[-1][2]
+
+    # After 2 minutes (past login TTL, well within signup TTL) -> still valid.
+    clock["now"] += 120.0
+    resp = pk_client.post(
+        "/auth/passkey/register/begin",
+        json={"email": "signup10@example.com", "name": "User", "accept_disclaimer": True, "code": code},
+        headers=hdr,
+    )
+    assert resp.status_code == 200
 
 
 def test_signup_and_login_codes_do_not_cross(pk_client, mail):
@@ -736,8 +1161,14 @@ def test_quota_exhausted_send_is_a_503_with_actionable_message(pk_client, monkey
         assert "pk_vc_codes" not in sess
         assert "pk_vc_sent_at" not in sess
 
+
+def test_login_page_renders_code_ui_elements(pk_client):
+    """The login page includes the code input, countdown timer, screen-reader
+    milestone status region, resend link, and button loading spinner."""
     html = pk_client.get("/auth/login").get_data(as_text=True)
     assert 'id="pk-code"' in html
+    assert 'id="pk-code-timer"' in html
+    assert 'id="pk-code-status"' in html
     assert 'id="pk-resend"' in html
     assert 'class="loading-spinner pk-btn-spinner"' in html
 

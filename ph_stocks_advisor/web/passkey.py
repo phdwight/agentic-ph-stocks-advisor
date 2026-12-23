@@ -12,15 +12,19 @@ inferred from the request — safe behind the cloudflared tunnel.
 Emailed one-time code: when the typed email has no passkey (an OAuth-only
 account, an account whose passkeys were removed, or no account at all),
 ``login/begin`` emails a 6-digit code instead of starting a WebAuthn
-ceremony, and ``login/verify-code`` signs the user in (creating the account,
-with disclaimer consent, if it doesn't exist). Accounts that DO have a
-passkey can only sign in with it.
+ceremony. When an account DOES have a passkey registered on the server but
+the passkey cannot be found or completed on the current device, the client
+falls back to ``login/send-code`` to email a 6-digit code. Login codes expire
+after 1 minute (60 seconds), only the newest login code stays active, and
+each code is single-use (consumed atomically server-side and cleared from the
+session so it cannot be replayed or reused).
 
 Enumeration trade-off (deliberate, product decision): because ``login/begin``
-answers differently for "has a passkey" vs "gets a code" (and flags new
-accounts so the UI can collect consent), it reveals whether an email is
-registered and whether it has a passkey. Probing for a code-path email costs
-a real email send and is throttled per session by the resend cooldown.
+and ``login/send-code`` answer differently for "has a passkey" vs "gets a
+code" (and flag ``new_account`` so the UI can collect consent), they reveal
+whether an email is registered and whether it has a passkey. Probing for a
+code-path email costs a real email send and is throttled both per session and
+per email address by the 60-second cooldown.
 """
 
 from __future__ import annotations
@@ -29,11 +33,14 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import re
 import secrets
+import threading
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 from flask import Blueprint, Response, jsonify, request, session
 from flask.typing import ResponseReturnValue
@@ -53,7 +60,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from ph_stocks_advisor.infra.config import get_email_sender, get_repository, get_settings
+from ph_stocks_advisor.infra.config import get_email_sender, get_redis, get_repository, get_settings
 from ph_stocks_advisor.infra.email import (
     EmailSendError,
     build_login_code_email,
@@ -88,7 +95,9 @@ _NO_CONSENT_ERR = "You must read and accept the Disclaimer & Terms of Use to cre
 # (the exists-check lives in ``send-code``, where probing costs a real email
 # send and is throttled by the cooldown).
 _BAD_CODE_ERR = "That verification code is incorrect or has expired. Request a new one."
-_CODE_COOLDOWN_ERR = "A code was just sent to that email. Wait a minute before requesting another."
+_BAD_LOGIN_CODE_ERR = "That sign-in code is incorrect, expired, or has already been used. Request a new one."
+_EXPIRED_LOGIN_CODE_ERR = "That sign-in code has expired. Request a new one."
+_CODE_COOLDOWN_ERR = "A code was just sent. Wait a minute before requesting another."
 _CODE_SEND_ERR = "Couldn't send the verification code right now. Try again in a moment."
 # The provider ran out of send credit/quota — retrying won't help, so say so
 # plainly and point at the operator instead of the user.
@@ -99,18 +108,29 @@ _LOGIN_CODE_UNAVAILABLE_ERR = (
     "Sign-in email is temporarily unavailable. Please try again later or contact the site administrator."
 )
 _LOGIN_CODE_SEND_ERR = "Couldn't send the sign-in code right now. Try again in a moment."
-# Emailed codes are a fallback for accounts WITHOUT a passkey; an account that
-# has one must use it (otherwise the inbox becomes the weakest link).
-_HAS_PASSKEY_ERR = "This account uses a passkey. Sign in with your passkey instead."
-_CODE_TTL_SECONDS = 10 * 60
+_SIGNUP_CODE_TTL_SECONDS = 10 * 60
+_LOGIN_CODE_TTL_SECONDS = 60
 _CODE_MAX_ATTEMPTS = 5
 _CODE_RESEND_COOLDOWN_SECONDS = 60
-# The newest N codes stay valid (each with its own TTL). A resend must not
-# retire the code already sitting in the user's inbox: the emails look
-# identical, delivery is not instant, and the user cannot tell which message
-# holds the "current" code — with only one valid at a time, opening the older
-# email makes its code look mysteriously used up.
-_CODE_KEEP = 2
+# Sign-up keeps the newest 2 codes (10 min TTL) so a resend doesn't strand an
+# older email while the user is reading the disclaimer. Login codes last 1
+# minute and are strictly single-use: only the single newest code stays valid.
+_SIGNUP_CODE_KEEP = 2
+_LOGIN_CODE_KEEP = 1
+
+# Server-side guards for 1-minute single-use login passcodes:
+#  - Replay guard (consumed token IDs)
+#  - Atomic attempt counter per token ID (defeats cookie-replay & race brute-force)
+#  - Per-email send cooldown (defeats cross-session mail-bombing & quota DoS)
+# All three use Redis when available and write through to lock-guarded
+# in-process maps so a transient Redis blip cannot fail open on the same worker.
+_USED_LOGIN_CODE_PREFIX = "auth:login_code:used:"
+_LOGIN_CODE_ATTEMPTS_PREFIX = "auth:login_code:attempts:"
+_LOGIN_EMAIL_COOLDOWN_PREFIX = "auth:login_code:cooldown:"
+_LOGIN_CODE_STORE_LOCK = threading.Lock()
+_USED_LOGIN_CODES: dict[str, float] = {}
+_LOGIN_CODE_ATTEMPTS: dict[str, tuple[int, float]] = {}
+_LOGIN_EMAIL_COOLDOWNS: dict[str, float] = {}
 
 # Session-key prefixes for the two independent code flows, so a pending
 # sign-up code and a pending sign-in code never overwrite each other.
@@ -120,6 +140,18 @@ _LOGIN_CODE = "pk_lc"
 # This regex only rejects malformed input (local@domain.tld, no spaces, a dot
 # in the domain); deliverability is proven by the verification code itself.
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _json_body() -> dict[str, Any]:
+    """Return the parsed JSON request body when it is a JSON object, else ``{}``."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _str_field(data: dict[str, Any], key: str) -> str:
+    """Safely extract a stripped string field from *data* (non-strings → ``""``)."""
+    val = data.get(key)
+    return val.strip() if isinstance(val, str) else ""
 
 
 def _valid_email(email: str) -> bool:
@@ -177,15 +209,16 @@ def _login_transports(stored: list[str]) -> list[AuthenticatorTransport] | None:
 
 
 # ---------------------------------------------------------------------------
-# Emailed codes (sign-up verification and passkey-less sign-in)
+# Emailed codes (sign-up verification and passkey-fallback sign-in)
 # ---------------------------------------------------------------------------
 
 
-def _code_hash(code: str, email: str) -> str:
-    """HMAC the code (keyed by the app secret, bound to the email) so the
-    session never holds the plaintext code."""
+def _code_hash(prefix: str, code: str, email: str) -> str:
+    """HMAC the code (keyed by the app secret, bound to flow *prefix* and
+    *email*) so the session never holds the plaintext code and codes from
+    different flows have distinct cryptographic domains."""
     secret = get_settings().flask_secret_key.encode()
-    return hmac.new(secret, f"vcode:{email}:{code}".encode(), hashlib.sha256).hexdigest()
+    return hmac.new(secret, f"vcode:{prefix}:{email}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
 def _now_ts() -> float:
@@ -196,6 +229,152 @@ def _in_cooldown(prefix: str) -> bool:
     return _now_ts() - (session.get(f"{prefix}_sent_at") or 0) < _CODE_RESEND_COOLDOWN_SECONDS
 
 
+def _cooldown_remaining(prefix: str) -> int:
+    elapsed = _now_ts() - (session.get(f"{prefix}_sent_at") or 0)
+    return max(1, math.ceil(_CODE_RESEND_COOLDOWN_SECONDS - elapsed))
+
+
+def _email_digest(email: str) -> str:
+    return hashlib.sha256(email.encode()).hexdigest()
+
+
+def _reset_login_code_guards() -> None:
+    """Clear in-process login-code guard tables (used by test fixtures)."""
+    with _LOGIN_CODE_STORE_LOCK:
+        _USED_LOGIN_CODES.clear()
+        _LOGIN_CODE_ATTEMPTS.clear()
+        _LOGIN_EMAIL_COOLDOWNS.clear()
+
+
+def _consume_login_code_token(token_id: str, expires_at: float) -> bool:
+    """Atomically mark *token_id* as used so a login code can never be reused.
+
+    Returns ``True`` if this call was the first to consume *token_id*, or
+    ``False`` if it was already consumed (e.g. a concurrent verify race or a
+    replayed signed session cookie within the 1-minute TTL window).
+    """
+    now = _now_ts()
+    ttl = max(int(math.ceil(expires_at - now)) + 5, _LOGIN_CODE_TTL_SECONDS)
+    local_exp = max(expires_at, now) + 5.0
+    try:
+        acquired = bool(get_redis().set(f"{_USED_LOGIN_CODE_PREFIX}{token_id}", "1", nx=True, ex=ttl))
+        if acquired:
+            with _LOGIN_CODE_STORE_LOCK:
+                for k in [k for k, exp in _USED_LOGIN_CODES.items() if exp < now]:
+                    _USED_LOGIN_CODES.pop(k, None)
+                _USED_LOGIN_CODES[token_id] = local_exp
+        return acquired
+    except Exception:
+        logger.warning("Redis unavailable for login-code replay guard; using in-process store.")
+        with _LOGIN_CODE_STORE_LOCK:
+            for k in [k for k, exp in _USED_LOGIN_CODES.items() if exp < now]:
+                _USED_LOGIN_CODES.pop(k, None)
+            if token_id in _USED_LOGIN_CODES:
+                return False
+            _USED_LOGIN_CODES[token_id] = local_exp
+            return True
+
+
+def _get_login_code_attempts(token_id: str) -> int:
+    """Return the current server-side failed-attempt count for *token_id*."""
+    now = _now_ts()
+    with _LOGIN_CODE_STORE_LOCK:
+        entry = _LOGIN_CODE_ATTEMPTS.get(token_id)
+        local_count = entry[0] if entry and entry[1] >= now else 0
+    try:
+        raw = get_redis().get(f"{_LOGIN_CODE_ATTEMPTS_PREFIX}{token_id}")
+        redis_count = int(raw) if raw is not None else 0  # type: ignore[arg-type]
+        return max(redis_count, local_count)
+    except Exception:
+        return local_count
+
+
+def _record_login_code_attempt(token_id: str, expires_at: float) -> int:
+    """Atomically increment the server-side failed-attempt counter for *token_id*."""
+    now = _now_ts()
+    ttl = max(int(math.ceil(expires_at - now)) + 5, _LOGIN_CODE_TTL_SECONDS)
+    local_exp = max(expires_at, now) + 5.0
+    try:
+        key = f"{_LOGIN_CODE_ATTEMPTS_PREFIX}{token_id}"
+        r = get_redis()
+        count = int(r.incr(key))  # type: ignore[arg-type]
+        if count == 1:
+            r.expire(key, ttl)
+        with _LOGIN_CODE_STORE_LOCK:
+            for k in [k for k, (_, exp) in _LOGIN_CODE_ATTEMPTS.items() if exp < now]:
+                _LOGIN_CODE_ATTEMPTS.pop(k, None)
+            prev = _LOGIN_CODE_ATTEMPTS.get(token_id)
+            prev_n = prev[0] if prev and prev[1] >= now else 0
+            count = max(count, prev_n + 1)
+            _LOGIN_CODE_ATTEMPTS[token_id] = (count, local_exp)
+        return count
+    except Exception:
+        logger.warning("Redis unavailable for login-code attempt counter; using in-process store.")
+        with _LOGIN_CODE_STORE_LOCK:
+            for k in [k for k, (_, exp) in _LOGIN_CODE_ATTEMPTS.items() if exp < now]:
+                _LOGIN_CODE_ATTEMPTS.pop(k, None)
+            prev = _LOGIN_CODE_ATTEMPTS.get(token_id)
+            count = (prev[0] if prev else 0) + 1
+            _LOGIN_CODE_ATTEMPTS[token_id] = (count, local_exp)
+            return count
+
+
+def _set_login_email_cooldown(email: str, now: float) -> None:
+    """Record a 60-second server-side per-email send cooldown after a send."""
+    digest = _email_digest(email)
+    until = now + _CODE_RESEND_COOLDOWN_SECONDS
+    with _LOGIN_CODE_STORE_LOCK:
+        for k in [k for k, exp in _LOGIN_EMAIL_COOLDOWNS.items() if exp <= now]:
+            _LOGIN_EMAIL_COOLDOWNS.pop(k, None)
+        _LOGIN_EMAIL_COOLDOWNS[digest] = until
+    try:
+        get_redis().set(f"{_LOGIN_EMAIL_COOLDOWN_PREFIX}{digest}", str(until), ex=_CODE_RESEND_COOLDOWN_SECONDS)
+    except Exception:
+        logger.warning("Redis unavailable for login-code email cooldown; using in-process store.")
+
+
+def _login_email_cooldown_remaining(email: str) -> int | None:
+    """Return remaining cooldown seconds for *email* across all sessions, or ``None``."""
+    now = _now_ts()
+    digest = _email_digest(email)
+    with _LOGIN_CODE_STORE_LOCK:
+        expired = [k for k, exp in _LOGIN_EMAIL_COOLDOWNS.items() if exp <= now]
+        for k in expired:
+            _LOGIN_EMAIL_COOLDOWNS.pop(k, None)
+        local_until = _LOGIN_EMAIL_COOLDOWNS.get(digest, 0.0)
+    redis_until = 0.0
+    try:
+        raw = get_redis().get(f"{_LOGIN_EMAIL_COOLDOWN_PREFIX}{digest}")
+        if raw is not None:
+            redis_until = float(raw)  # type: ignore[arg-type]
+    except Exception:
+        logger.debug("Redis unavailable for login-code email cooldown lookup; using in-process store.")
+    until = max(local_until, redis_until)
+    if until > now:
+        return max(1, math.ceil(until - now))
+    return None
+
+
+def _active_login_code_window(email: str) -> tuple[int, float] | None:
+    """Return ``(remaining_seconds, expires_at)`` when *email* already has an
+    unexpired, unexhausted login code in the current session, else ``None``."""
+    if session.get(f"{_LOGIN_CODE}_email") != email:
+        return None
+    if (session.get(f"{_LOGIN_CODE}_attempts") or 0) >= _CODE_MAX_ATTEMPTS:
+        return None
+    now = _now_ts()
+    codes = session.get(f"{_LOGIN_CODE}_codes") or []
+    live = [c for c in codes if now < c["e"]]
+    if not live:
+        return None
+    for c in live:
+        token_id = c.get("j") or c["h"]
+        if _get_login_code_attempts(token_id) >= _CODE_MAX_ATTEMPTS:
+            return None
+    expires_at = max(float(c["e"]) for c in live)
+    return max(1, math.ceil(expires_at - now)), expires_at
+
+
 def _send_code(
     prefix: str,
     email: str,
@@ -203,16 +382,19 @@ def _send_code(
     build: Callable[..., tuple[str, str]],
     send_err: str,
     unavailable_err: str,
+    ttl_seconds: int = _SIGNUP_CODE_TTL_SECONDS,
+    keep: int = _SIGNUP_CODE_KEEP,
 ) -> ResponseReturnValue | None:
     """Generate, email and store a fresh code under *prefix*.
 
     Returns ``None`` on success, or the error response to hand back. Session
-    state is only touched after a successful send, so a failed send neither
-    leaves a code behind nor starts the cooldown.
+    and cooldown state are only touched after a successful send, so a failed
+    send neither leaves a code behind nor starts the cooldown.
     """
     code = f"{secrets.randbelow(1_000_000):06d}"
+    expires_minutes = max(1, ttl_seconds // 60)
     try:
-        subject, html = build(code=code, expires_minutes=_CODE_TTL_SECONDS // 60)
+        subject, html = build(code=code, expires_minutes=expires_minutes)
         get_email_sender().send(to=email, subject=subject, html=html)
     except EmailSendError as exc:
         # Provider quota/credit exhausted retries can't fix this, so tell the
@@ -228,16 +410,24 @@ def _send_code(
         logger.error("Unexpected error sending email code to %s", email, exc_info=True)
         return jsonify({"error": send_err}), 502
 
-    # Keep earlier still-live codes for the same email so the user can enter
-    # whichever email they end up reading; a different email starts fresh
-    # (old hashes are bound to the old address and could never match anyway).
+    # Keep earlier still-live codes for the same email when ``keep > 1`` (signup);
+    # for login codes (``keep == 1``), invalidate any superseded live code so only
+    # the freshly emailed passcode is valid. A different email always starts fresh.
     now = _now_ts()
-    codes = session.get(f"{prefix}_codes") or []
-    if session.get(f"{prefix}_email") != email:
+    prev_codes = session.get(f"{prefix}_codes") or []
+    if prefix == _LOGIN_CODE:
+        for old in prev_codes:
+            if now < old.get("e", 0):
+                old_id = old.get("j") or old.get("h")
+                if old_id:
+                    _consume_login_code_token(old_id, float(old["e"]))
         codes = []
-    codes = [c for c in codes if now <= c["e"]]
-    codes.append({"h": _code_hash(code, email), "e": now + _CODE_TTL_SECONDS})
-    session[f"{prefix}_codes"] = codes[-_CODE_KEEP:]
+        _set_login_email_cooldown(email, now)
+    else:
+        codes = prev_codes if session.get(f"{prefix}_email") == email else []
+        codes = [c for c in codes if now < c["e"]]
+    codes.append({"h": _code_hash(prefix, code, email), "e": now + ttl_seconds, "j": secrets.token_hex(16)})
+    session[f"{prefix}_codes"] = codes[-keep:]
     session[f"{prefix}_email"] = email
     session[f"{prefix}_attempts"] = 0
     session[f"{prefix}_sent_at"] = now
@@ -256,16 +446,70 @@ def _verify_code(prefix: str, email: str, code: str) -> bool:
     if attempts >= _CODE_MAX_ATTEMPTS:
         return False
     now = _now_ts()
-    live = [c["h"] for c in codes if now <= c["e"]]
+    live = [c["h"] for c in codes if now < c["e"]]
     if not live:
         return False
     if code:
-        guess = _code_hash(code, email)
+        guess = _code_hash(prefix, code, email)
         # Compare against every live hash (no early exit) to keep timing flat.
         if sum(hmac.compare_digest(guess, h) for h in live) > 0:
             return True
     session[f"{prefix}_attempts"] = attempts + 1
     return False
+
+
+def _verify_login_code(email: str, code: str) -> tuple[bool, str | None, bool]:
+    """Verify and atomically consume a 1-minute single-use login code.
+
+    Returns ``(ok, error_message, expired)``. Enforces both session and
+    server-side atomic attempt limits (so signed-cookie replay or concurrent
+    requests cannot brute-force past ``_CODE_MAX_ATTEMPTS``). On success the
+    code token is consumed server-side and the session code state is cleared.
+    """
+    codes = session.get(f"{_LOGIN_CODE}_codes") or []
+    sent_email = session.get(f"{_LOGIN_CODE}_email")
+    attempts = session.get(f"{_LOGIN_CODE}_attempts") or 0
+
+    if not codes or sent_email != email:
+        return False, _BAD_LOGIN_CODE_ERR, False
+    if attempts >= _CODE_MAX_ATTEMPTS:
+        return False, _BAD_LOGIN_CODE_ERR, False
+    now = _now_ts()
+    live = [c for c in codes if now < c["e"]]
+    if not live:
+        return False, _EXPIRED_LOGIN_CODE_ERR, True
+
+    # Enforce server-side attempt limit before comparing hashes (defeats
+    # signed-cookie replay and concurrent verify races).
+    primary = live[-1]
+    primary_id = primary.get("j") or primary["h"]
+    server_attempts = _get_login_code_attempts(primary_id)
+    if server_attempts >= _CODE_MAX_ATTEMPTS:
+        session[f"{_LOGIN_CODE}_attempts"] = max(attempts, server_attempts)
+        return False, _BAD_LOGIN_CODE_ERR, False
+
+    matched: dict | None = None
+    if code:
+        guess = _code_hash(_LOGIN_CODE, code, email)
+        # Compare against every live hash (no early exit) to keep timing flat.
+        for entry in live:
+            if hmac.compare_digest(guess, entry["h"]):
+                matched = entry
+
+    if matched is None:
+        new_attempts = _record_login_code_attempt(primary_id, float(primary["e"]))
+        session[f"{_LOGIN_CODE}_attempts"] = max(attempts + 1, new_attempts)
+        if new_attempts >= _CODE_MAX_ATTEMPTS:
+            _consume_login_code_token(primary_id, float(primary["e"]))
+        return False, _BAD_LOGIN_CODE_ERR, False
+
+    token_id = matched.get("j") or matched["h"]
+    if not _consume_login_code_token(token_id, float(matched["e"])):
+        _clear_code_state(_LOGIN_CODE)
+        return False, _BAD_LOGIN_CODE_ERR, False
+
+    _clear_code_state(_LOGIN_CODE)
+    return True, None, False
 
 
 def _clear_code_state(prefix: str) -> None:
@@ -278,10 +522,10 @@ def _verify_signup_code(email: str, code: str) -> bool:
 
     Deliberately NOT single-use: a dismissed/timed-out passkey prompt makes the
     browser re-run ``register/begin``, and forcing a fresh code there would
-    punish the common retry. The newest ``_CODE_KEEP`` codes are all accepted
-    (each within its own TTL) so a resend doesn't strand the email the user is
-    reading. The state is session-bound and short-lived; it is cleared when
-    registration actually completes (``register/complete``).
+    punish the common retry. The newest ``_SIGNUP_CODE_KEEP`` codes are all
+    accepted (each within its own TTL) so a resend doesn't strand the email
+    the user is reading. The state is session-bound and short-lived; it is
+    cleared when registration actually completes (``register/complete``).
     """
     return _verify_code(_SIGNUP_CODE, email, code)
 
@@ -301,8 +545,8 @@ def register_send_code() -> ResponseReturnValue:
     settings = get_settings()
     if not settings.passkey_enabled:
         return jsonify({"error": "Passkeys are not enabled."}), 404
-    data = request.get_json(silent=True) or {}
-    email = (data.get("email") or "").strip().lower()
+    data = _json_body()
+    email = _str_field(data, "email").lower()
     if not _valid_email(email):
         return jsonify({"error": _INVALID_EMAIL_ERR}), 400
     if data.get("accept_disclaimer") is not True:
@@ -319,6 +563,8 @@ def register_send_code() -> ResponseReturnValue:
         build=build_verification_email,
         send_err=_CODE_SEND_ERR,
         unavailable_err=_CODE_UNAVAILABLE_ERR,
+        ttl_seconds=_SIGNUP_CODE_TTL_SECONDS,
+        keep=_SIGNUP_CODE_KEEP,
     )
     return err or jsonify({"ok": True})
 
@@ -335,15 +581,15 @@ def register_begin() -> ResponseReturnValue:
         return jsonify({"error": "Passkeys are not enabled."}), 404
     repo = get_repository()
     current = _session_user()
-    data = request.get_json(silent=True) or {}
+    data = _json_body()
 
     if current:
         # Authenticated → adding another passkey to the existing account.
         oid, name, email, is_new = current["oid"], current["name"], current["email"], False
         existing = repo.list_webauthn_credentials(oid)
     else:
-        email = (data.get("email") or "").strip().lower()
-        name = (data.get("name") or "").strip() or email
+        email = _str_field(data, "email").lower()
+        name = _str_field(data, "name") or email
         if not _valid_email(email):
             return jsonify({"error": _INVALID_EMAIL_ERR}), 400
         # Creating a NEW account requires accepting the disclaimer. Enforced
@@ -355,7 +601,7 @@ def register_begin() -> ResponseReturnValue:
         # BEFORE the exists-check so this endpoint answers uniformly whether
         # or not the email is registered (enumeration lives only behind
         # send-code, where probing costs an actual email + cooldown).
-        if not _verify_signup_code(email, str(data.get("code") or "")):
+        if not _verify_signup_code(email, _str_field(data, "code")):
             return jsonify({"error": _BAD_CODE_ERR}), 400
         # Existing account: don't let an anonymous caller attach a passkey
         # (account-takeover guard). Generic message — no "email taken" leak.
@@ -462,39 +708,73 @@ def _passkeys_for(email: str) -> tuple[UserRecord | None, list[WebAuthnCredentia
     return user, (creds.list_webauthn_credentials(user.oid) if user else [])
 
 
+def _issue_login_code_response(
+    email: str,
+    user: UserRecord | None,
+    *,
+    allow_reuse: bool,
+    include_ok: bool = False,
+) -> ResponseReturnValue:
+    """Issue a 1-minute single-use login code (or reuse a still-live one in
+    the same session when *allow_reuse* is True), enforcing both per-session
+    and server-side per-email 60-second cooldowns."""
+    session.pop("pk_auth_chal", None)
+
+    body: dict[str, Any] = {"otp": True, "email": email, "new_account": user is None}
+    if include_ok:
+        body["ok"] = True
+
+    email_retry = _login_email_cooldown_remaining(email)
+    session_cooling = _in_cooldown(_LOGIN_CODE)
+    if session_cooling or email_retry is not None:
+        if allow_reuse:
+            window = _active_login_code_window(email)
+            if window is not None:
+                expires_in, expires_at = window
+                return jsonify({**body, "sent": False, "expires_in": expires_in, "expires_at": expires_at})
+        retry_after = max(
+            _cooldown_remaining(_LOGIN_CODE) if session_cooling else 0,
+            email_retry or 0,
+            1,
+        )
+        return jsonify({"error": _CODE_COOLDOWN_ERR, "retry_after": retry_after}), 429
+
+    err = _send_code(
+        _LOGIN_CODE,
+        email,
+        build=build_login_code_email,
+        send_err=_LOGIN_CODE_SEND_ERR,
+        unavailable_err=_LOGIN_CODE_UNAVAILABLE_ERR,
+        ttl_seconds=_LOGIN_CODE_TTL_SECONDS,
+        keep=_LOGIN_CODE_KEEP,
+    )
+    if err is not None:
+        return err
+    expires_at = float(session[f"{_LOGIN_CODE}_codes"][-1]["e"])
+    return jsonify({**body, "sent": True, "expires_in": _LOGIN_CODE_TTL_SECONDS, "expires_at": expires_at})
+
+
 @passkey_bp.route("/login/begin", methods=["POST"])
 def login_begin() -> ResponseReturnValue:
     """Start sign-in for the typed email.
 
-    Has a passkey → WebAuthn authentication options (as before).
-    No passkey / no account → email a one-time code and answer
-    ``{"otp": true, "new_account": bool, "sent": bool}`` so the UI switches
-    to the code field (and, for a new account, the name + consent fields).
+    Has a passkey → WebAuthn authentication options (if the passkey isn't
+    found on the current device, the client falls back to ``login/send-code``).
+    No passkey / no account → email a 1-minute single-use code and answer
+    ``{"otp": true, "new_account": bool, "sent": bool, "expires_in": int,
+    "expires_at": float}`` so the UI switches to the code field (and, for a
+    new account, the name + consent fields).
     """
     settings = get_settings()
     if not settings.passkey_enabled:
         return jsonify({"error": "Passkeys are not enabled."}), 404
-    email = ((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
+    email = _str_field(_json_body(), "email").lower()
     if not _valid_email(email):
         return jsonify({"error": _INVALID_EMAIL_ERR}), 400
 
     user, creds = _passkeys_for(email)
     if not creds:
-        body = {"otp": True, "email": email, "new_account": user is None}
-        if _in_cooldown(_LOGIN_CODE):
-            # A code went to this same address moments ago (double submit,
-            # back-and-forth) — it's still valid, so reuse it, don't re-send.
-            if session.get(f"{_LOGIN_CODE}_email") == email:
-                return jsonify({**body, "sent": False})
-            return jsonify({"error": _CODE_COOLDOWN_ERR}), 429
-        err = _send_code(
-            _LOGIN_CODE,
-            email,
-            build=build_login_code_email,
-            send_err=_LOGIN_CODE_SEND_ERR,
-            unavailable_err=_LOGIN_CODE_UNAVAILABLE_ERR,
-        )
-        return err or jsonify({**body, "sent": True})
+        return _issue_login_code_response(email, user, allow_reuse=True)
 
     allow = [
         PublicKeyCredentialDescriptor(
@@ -529,11 +809,12 @@ def login_complete() -> ResponseReturnValue:
 
     raw = request.get_data(as_text=True)
     try:
-        cred_id = json.loads(raw).get("id")
+        parsed = json.loads(raw)
+        cred_id = parsed.get("id") if isinstance(parsed, dict) else None
     except Exception:
         return jsonify({"error": _GENERIC_LOGIN_ERR}), 401
 
-    stored = repo.get_webauthn_credential(cred_id) if cred_id else None
+    stored = repo.get_webauthn_credential(cred_id) if isinstance(cred_id, str) and cred_id else None
     if stored is None:
         # Unknown credential — covers decoy and any tampering, uniformly.
         return jsonify({"error": _GENERIC_LOGIN_ERR}), 401
@@ -563,62 +844,71 @@ def login_complete() -> ResponseReturnValue:
 
 @passkey_bp.route("/login/send-code", methods=["POST"])
 def login_send_code() -> ResponseReturnValue:
-    """Resend the one-time sign-in code (explicit user action → cooldown 429)."""
+    """Send or resend a 1-minute single-use sign-in code.
+
+    Used both when a passkey-enabled account cannot find/complete its passkey
+    on the current device (``fallback: true``) and when the user explicitly
+    requests a fresh code after expiry. Explicit resends inside the cooldown
+    return 429; automatic fallbacks reuse an already-live code for the same
+    email so the UI shows its remaining countdown without failing.
+    """
     settings = get_settings()
     if not settings.passkey_enabled:
         return jsonify({"error": "Passkeys are not enabled."}), 404
-    email = ((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
+    data = _json_body()
+    email = _str_field(data, "email").lower()
     if not _valid_email(email):
         return jsonify({"error": _INVALID_EMAIL_ERR}), 400
-    _user, creds = _passkeys_for(email)
-    if creds:
-        return jsonify({"error": _HAS_PASSKEY_ERR, "use_passkey": True}), 400
-    if _in_cooldown(_LOGIN_CODE):
-        return jsonify({"error": _CODE_COOLDOWN_ERR}), 429
-    err = _send_code(
-        _LOGIN_CODE,
+
+    user, _creds = _passkeys_for(email)
+    return _issue_login_code_response(
         email,
-        build=build_login_code_email,
-        send_err=_LOGIN_CODE_SEND_ERR,
-        unavailable_err=_LOGIN_CODE_UNAVAILABLE_ERR,
+        user,
+        allow_reuse=data.get("fallback") is True,
+        include_ok=True,
     )
-    return err or jsonify({"ok": True})
 
 
 @passkey_bp.route("/login/verify-code", methods=["POST"])
 def login_verify_code() -> ResponseReturnValue:
-    """Sign in with the emailed one-time code.
+    """Sign in with the emailed 1-minute single-use code.
 
-    Existing account → signed in. Unknown email → a new account is created,
-    which (like passkey sign-up) requires ``accept_disclaimer: true``; the
-    consent is checked BEFORE the code so a missing tick doesn't burn an
-    attempt. Single-use: the code state is cleared on success.
+    Existing account (with or without passkeys) → signed in. Unknown email →
+    a new account is created, which (like passkey sign-up) requires
+    ``accept_disclaimer: true``; consent is checked BEFORE the code so a
+    missing tick doesn't burn an attempt or consume the code. Strictly
+    single-use: the code is atomically consumed server-side and cleared from
+    the session on success.
     """
     settings = get_settings()
     if not settings.passkey_enabled:
         return jsonify({"error": "Passkeys are not enabled."}), 404
     repo = get_repository()
-    data = request.get_json(silent=True) or {}
-    email = (data.get("email") or "").strip().lower()
+    data = _json_body()
+    email = _str_field(data, "email").lower()
     if not _valid_email(email):
         return jsonify({"error": _INVALID_EMAIL_ERR}), 400
 
-    user, creds = _passkeys_for(email)
+    user, _creds = _passkeys_for(email)
     if user is None and data.get("accept_disclaimer") is not True:
         return jsonify({"error": _NO_CONSENT_ERR}), 400
-    if not _verify_code(_LOGIN_CODE, email, str(data.get("code") or "").strip()):
-        return jsonify({"error": _BAD_CODE_ERR}), 400
-    if creds:
-        # A passkey was added after the code went out — passkey accounts
-        # never sign in by email code.
-        _clear_code_state(_LOGIN_CODE)
-        return jsonify({"error": _HAS_PASSKEY_ERR, "use_passkey": True}), 400
 
-    _clear_code_state(_LOGIN_CODE)
+    # Parse display name safely BEFORE consuming the single-use code.
+    display_name = _str_field(data, "name")[:200] or email
+    code = _str_field(data, "code")
+
+    ok, err_msg, expired = _verify_login_code(email, code)
+    if not ok:
+        payload: dict[str, object] = {"error": err_msg or _BAD_LOGIN_CODE_ERR}
+        if expired:
+            payload["expired"] = True
+        return jsonify(payload), 400
+
+    session.pop("pk_auth_chal", None)
     if user is None:
         user = UserRecord(
             oid=f"email:{uuid.uuid4().hex}",
-            name=(data.get("name") or "").strip()[:200] or email,
+            name=display_name,
             email=email,
             provider="email",
             disclaimer_version=_DISCLAIMER_VERSION,
@@ -660,7 +950,7 @@ def delete_passkey() -> ResponseReturnValue:
     current = _session_user()
     if not current:
         return jsonify({"error": "Not signed in."}), 401
-    cred_id = (request.get_json(silent=True) or {}).get("credential_id")
+    cred_id = _str_field(_json_body(), "credential_id")
     if not cred_id:
         return jsonify({"error": "Missing credential id."}), 400
     repo: CredentialStore = get_repository()
