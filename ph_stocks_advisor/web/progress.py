@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import Any
 
 import redis as redis_lib
@@ -125,7 +125,11 @@ def publish_progress(
 # ---------------------------------------------------------------------------
 
 
-def subscribe_progress(task_id: str) -> Generator[dict[str, Any]]:
+def subscribe_progress(
+    task_id: str,
+    *,
+    should_stop: Callable[[], bool] | None = None,
+) -> Generator[dict[str, Any]]:
     """Yield progress events for *task_id*.
 
     1. Reads the stored state key — if the task is already done the
@@ -134,9 +138,14 @@ def subscribe_progress(task_id: str) -> Generator[dict[str, Any]]:
        short timeout.  Between polls it re-checks the stored state
        key so that events published during the subscription gap are
        never lost.
-    3. Automatically stops after ``_MAX_WAIT`` seconds to avoid
+    3. If *should_stop* is provided and returns ``True``, stops streaming
+       immediately and cleans up the Pub/Sub subscription.
+    4. Automatically stops after ``_MAX_WAIT`` seconds to avoid
        zombie connections.
     """
+    if should_stop is not None and should_stop():
+        return
+
     r = _get_redis()
 
     # ── 1. Check stored state (catches events published before we connect) ──
@@ -158,7 +167,13 @@ def subscribe_progress(task_id: str) -> Generator[dict[str, Any]]:
 
     try:
         while time.monotonic() < deadline:
+            if should_stop is not None and should_stop():
+                return
+
             msg = pubsub.get_message(timeout=_POLL_INTERVAL)
+
+            if should_stop is not None and should_stop():
+                return
 
             if msg and msg["type"] == "message":
                 try:

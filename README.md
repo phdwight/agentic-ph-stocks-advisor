@@ -674,6 +674,11 @@ Notes on the security model:
   expires after 1 minute and cannot be reused. Anonymous callers cannot attach
   a passkey to someone else's email, and new accounts must prove email
   ownership with an emailed 6-digit code and accept the disclaimer.
+- **Single active session per user (last-login-wins)**: signing in on a new
+  device immediately invalidates any prior active session for that user across
+  all providers (deleting the superseded Redis session and rotating the server-
+  side session token) so the previous device is logged out and notified on its
+  next request.
 - Secrets are injected at runtime and are **never baked into images**. `.env`
   must never be committed.
 - Do not enter confidential or personally sensitive information into the

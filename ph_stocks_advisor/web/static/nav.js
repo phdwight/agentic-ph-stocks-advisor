@@ -415,17 +415,26 @@
     if (current !== t || t.route !== route) return false;
 
     if (resp.ok || resp.redirected) {
-      // If the server redirected to another skeleton-backed view (e.g. guest →
-      // /auth/login), swap to its skeleton right before leaving.
+      let dest = route.url;
+      // If the server redirected to another view (e.g. guest or revoked
+      // session → /auth/login?revoked=1), navigate directly to that same-origin
+      // destination so the redirect isn't lost on replay (e.g. after a single-use
+      // revoked-SID tombstone was consumed during preflight).
       if (resp.redirected && resp.url) {
-        const redirectedRoute = resolveRoute(resp.url);
+        try {
+          const redirectedUrl = new URL(resp.url, window.location.href);
+          if (redirectedUrl.origin === window.location.origin) {
+            dest = redirectedUrl.href;
+          }
+        } catch {
+          /* fall back to route.url */
+        }
+        const redirectedRoute = resolveRoute(dest);
         if (redirectedRoute && redirectedRoute.view !== route.view && findTemplate(redirectedRoute.view)) {
           renderSkeleton(redirectedRoute);
         }
       }
-      // Redirects (e.g. guest → /auth/login) are replayed natively so the
-      // server can set its session state on the real navigation.
-      leave(t, route.url);
+      leave(t, dest);
       return true;
     }
     t.rollback(errorForStatus(resp.status, route), resp.status >= 500 ? route.url : "");

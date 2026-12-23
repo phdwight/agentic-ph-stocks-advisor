@@ -26,6 +26,7 @@ import msal
 import requests as http_requests
 from flask import (
     Blueprint,
+    g,
     jsonify,
     make_response,
     redirect,
@@ -37,6 +38,14 @@ from flask import (
 
 from ph_stocks_advisor.infra.config import get_repository, get_settings
 from ph_stocks_advisor.infra.repository import UserRecord, UserStore
+from ph_stocks_advisor.web.session_guard import (
+    SESSION_REVOKED_MESSAGE,
+    SESSION_TOKEN_KEY,
+    begin_authenticated_session,
+    clear_active_session,
+    is_session_active,
+    wants_json_response,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,10 +130,14 @@ def get_current_user() -> dict[str, Any] | None:
     tracking still works during local development.  The ``user_type``
     (normal / elevated) can be toggled via ``/auth/switch-type``.
     """
+    settings = get_settings()
     user = session.get("user")
     if user:
+        if settings.auth_enabled and not is_session_active(user, session.get(SESSION_TOKEN_KEY)):
+            session.pop("user", None)
+            session.pop(SESSION_TOKEN_KEY, None)
+            return None
         return user
-    settings = get_settings()
     if not settings.auth_enabled:
         dev = dict(_DEV_USER)
         dev["user_type"] = session.get("dev_user_type", 0)
@@ -133,7 +146,8 @@ def get_current_user() -> dict[str, Any] | None:
 
 
 def login_required(f: Callable) -> Callable:
-    """Decorator that redirects unauthenticated users to the login page."""
+    """Decorator that redirects unauthenticated HTML users to login, or
+    returns HTTP 401 JSON for JSON/API/SSE endpoints."""
 
     @wraps(f)
     def decorated(*args: Any, **kwargs: Any) -> Any:
@@ -142,7 +156,18 @@ def login_required(f: Callable) -> Callable:
         if not settings.auth_enabled:
             return f(*args, **kwargs)
         if get_current_user() is None:
-            session["next_url"] = request.url
+            if wants_json_response():
+                return (
+                    jsonify(
+                        {
+                            "error": "Please sign in to continue.",
+                            "status": "login_required",
+                            "login_url": url_for("auth.login"),
+                        }
+                    ),
+                    401,
+                )
+            session["next_url"] = request.full_path.rstrip("?")
             return redirect(url_for("auth.login"))
         return f(*args, **kwargs)
 
@@ -181,6 +206,8 @@ def login():
         return redirect(url_for("index"))
     is_optimistic_preflight = request.headers.get("X-Optimistic-Nav") == "1"
     login_prompt = session.get("login_prompt") if is_optimistic_preflight else session.pop("login_prompt", None)
+    if not login_prompt and (getattr(g, "_session_revoked", False) or request.args.get("revoked") == "1"):
+        login_prompt = SESSION_REVOKED_MESSAGE
     return render_template(
         "login.html",
         entra_enabled=settings.entra_enabled,
@@ -254,7 +281,7 @@ def callback():
     # We do NOT persist the MSAL token cache — it is large and would
     # blow past the 4 KB cookie limit.
     id_claims = result.get("id_token_claims", {})
-    session["user"] = {
+    user_dict: dict[str, Any] = {
         "name": id_claims.get("name", ""),
         "email": id_claims.get("preferred_username", ""),
         "oid": id_claims.get("oid", ""),
@@ -267,22 +294,23 @@ def callback():
         repo: UserStore = get_repository()
         repo.save_user(
             UserRecord(
-                oid=session["user"]["oid"],
-                name=session["user"]["name"],
-                email=session["user"]["email"],
+                oid=user_dict["oid"],
+                name=user_dict["name"],
+                email=user_dict["email"],
                 provider="microsoft",
             )
         )
         # Read back user_type from DB (may have been set to elevated
         # by an admin).  The save_user upsert does NOT overwrite
         # user_type, so the DB value is authoritative.
-        db_user = repo.get_user(session["user"]["oid"])
+        db_user = repo.get_user(user_dict["oid"])
         if db_user:
-            session["user"]["user_type"] = db_user.user_type
+            user_dict["user_type"] = db_user.user_type
     except Exception:
         logger.exception("Failed to persist user record")
 
-    logger.info("User signed in: %s", session["user"].get("email"))
+    begin_authenticated_session(user_dict, rotate_csrf=True)
+    logger.info("User signed in: %s", user_dict.get("email"))
 
     # Redirect to where the user originally wanted to go.
     next_url = _safe_redirect_url(session.pop("next_url", None))
@@ -382,35 +410,38 @@ def google_callback():
         )
 
     userinfo = userinfo_resp.json()
-    session["user"] = {
+    user_dict: dict[str, Any] = {
         "name": userinfo.get("name", ""),
         "email": userinfo.get("email", ""),
         "oid": userinfo.get("sub", ""),
         "provider": "google",
         "user_type": 0,
     }
+    if "email_verified" in userinfo:
+        user_dict["email_verified"] = bool(userinfo.get("email_verified"))
 
     # Persist user in the database (upsert).
     try:
         repo: UserStore = get_repository()
         repo.save_user(
             UserRecord(
-                oid=session["user"]["oid"],
-                name=session["user"]["name"],
-                email=session["user"]["email"],
+                oid=user_dict["oid"],
+                name=user_dict["name"],
+                email=user_dict["email"],
                 provider="google",
             )
         )
         # Read back user_type from DB (may have been set to elevated
         # by an admin).  The save_user upsert does NOT overwrite
         # user_type, so the DB value is authoritative.
-        db_user = repo.get_user(session["user"]["oid"])
+        db_user = repo.get_user(user_dict["oid"])
         if db_user:
-            session["user"]["user_type"] = db_user.user_type
+            user_dict["user_type"] = db_user.user_type
     except Exception:
         logger.exception("Failed to persist user record")
 
-    logger.info("Google user signed in: %s", session["user"].get("email"))
+    begin_authenticated_session(user_dict, rotate_csrf=True)
+    logger.info("Google user signed in: %s", user_dict.get("email"))
 
     next_url = _safe_redirect_url(session.pop("next_url", None))
     return redirect(next_url)
@@ -445,7 +476,9 @@ def switch_type():
 def logout():
     """Sign the user out locally and redirect to the appropriate logout endpoint."""
     settings = get_settings()
-    provider = session.get("user", {}).get("provider")
+    user = session.get("user")
+    provider = user.get("provider") if isinstance(user, dict) else None
+    clear_active_session(user, session.get(SESSION_TOKEN_KEY))
     session.clear()
 
     if not settings.auth_enabled:

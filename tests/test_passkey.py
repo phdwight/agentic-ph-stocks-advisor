@@ -85,7 +85,9 @@ def passkey_app(monkeypatch, tmp_path):
     s.webauthn_origin = "http://localhost:5180"
     s.flask_secret_key = "test-secret-key"
 
-    yield create_app()
+    app = create_app()
+    app.config["TESTING"] = True
+    yield app
 
     _reset_login_code_guards()
     cfg._reset_repository()

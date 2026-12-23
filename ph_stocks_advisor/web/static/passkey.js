@@ -171,19 +171,42 @@
     return err;
   }
 
+  function _isSafeRelativeUrl(url) {
+    return typeof url === "string" && url.startsWith("/") && !url.startsWith("//");
+  }
+
+  async function _checkSessionRevoked(resp) {
+    if (resp.status !== 401) return resp;
+    let data = {};
+    try {
+      data = (await resp.clone().json()) || {};
+    } catch {
+      return resp;
+    }
+    if (data.session_revoked) {
+      window.location.href = _isSafeRelativeUrl(data.login_url) ? data.login_url : "/auth/login?revoked=1";
+      const err = new Error(data.error || "Session signed out on another device.");
+      err.name = "SessionRevokedError";
+      throw err;
+    }
+    return resp;
+  }
+
   async function postJSON(url, body) {
-    return fetch(url, {
+    const resp = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRFToken": csrf() },
       body: JSON.stringify(body || {}),
     });
+    return _checkSessionRevoked(resp);
   }
   async function postCredential(url, credentialJSON) {
-    return fetch(url, {
+    const resp = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRFToken": csrf() },
       body: JSON.stringify(credentialJSON),
     });
+    return _checkSessionRevoked(resp);
   }
 
   // ---- ceremonies ---------------------------------------------------------
@@ -591,7 +614,8 @@
       let ok = false;
       try {
         ok = !!(await sendCode(email));
-      } catch {
+      } catch (err) {
+        if (err && err.name === "SessionRevokedError") return;
         if (seq === sendSeq && mode === "register") {
           showError("Couldn't send the code. Check your connection and try again.");
         }
@@ -695,6 +719,10 @@
       }
       showError(data.error || "Something went wrong. Try again.");
     } catch (err) {
+      if (err && err.name === "SessionRevokedError") {
+        redirecting = true;
+        return;
+      }
       if (seq !== sendSeq || mode !== activeMode) return;
       // Log the real cause for support/diagnosis; the visible text stays
       // user-appropriate but is no longer a single catch-all.
@@ -847,7 +875,8 @@
           }
           return;
         }
-      } catch {
+      } catch (err) {
+        if (err && err.name === "SessionRevokedError") return;
         if (seq === sendSeq && mode === activeMode) {
           showError("Couldn't send the code. Check your connection and try again.");
         }

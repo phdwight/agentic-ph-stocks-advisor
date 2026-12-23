@@ -21,7 +21,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, request, session
+from flask import Flask, abort, g, jsonify, request, session
 from markupsafe import Markup
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -340,7 +340,101 @@ def create_app() -> Flask:
                 "Strict-Transport-Security",
                 "max-age=31536000; includeSubDomains",
             )
+        if getattr(g, "_clear_storage_on_eviction", False):
+            response.headers.setdefault("Clear-Site-Data", '"storage"')
         return response
+
+    # ------------------------------------------------------------------
+    # Single active session per user (last-login-wins)
+    # ------------------------------------------------------------------
+    # Runs BEFORE CSRF protection so an evicted device making a POST/API
+    # call receives a clean 401 ``session_revoked`` response (and redirect
+    # to /auth/login with the explanation banner) instead of a generic 403.
+    from ph_stocks_advisor.web.session_guard import (
+        SESSION_REVOKED_MESSAGE,
+        SESSION_TOKEN_KEY,
+        SessionStoreUnavailableError,
+        consume_revoked_cookie_sid,
+        is_session_active,
+        wants_json_response,
+    )
+
+    @app.errorhandler(SessionStoreUnavailableError)
+    def _handle_session_store_unavailable(_exc: SessionStoreUnavailableError):
+        msg = "Session verification is temporarily unavailable. Please try again shortly."
+        if wants_json_response():
+            return jsonify({"error": msg}), 503
+        return msg, 503
+
+    _SESSION_CHECK_SKIP_ENDPOINTS: set[str | None] = {
+        None,
+        "static",
+        "healthz",
+        "manifest",
+        "service_worker",
+        "offline",
+        "version_json",
+    }
+    _AUTH_PASSTHROUGH_ENDPOINTS: set[str | None] = {
+        "auth.login",
+        "auth.signin",
+        "auth.callback",
+        "auth.google_signin",
+        "auth.google_callback",
+        "auth.logout",
+    }
+
+    @app.before_request
+    def _enforce_single_session():
+        from flask import redirect, url_for
+
+        if not get_settings().auth_enabled:
+            return None
+        if request.endpoint in _SESSION_CHECK_SKIP_ENDPOINTS or request.path.startswith("/static/"):
+            return None
+
+        revoked = False
+
+        user = session.get("user")
+        if user is not None:
+            if not is_session_active(user, session.get(SESSION_TOKEN_KEY)):
+                revoked = True
+                session.clear()
+        elif consume_revoked_cookie_sid(consume=True):
+            revoked = True
+
+        if not revoked:
+            return None
+
+        g._clear_storage_on_eviction = True
+
+        if request.endpoint == "auth.login":
+            g._session_revoked = True
+            return None
+        if request.endpoint in ("auth.callback", "auth.google_callback"):
+            session["login_prompt"] = SESSION_REVOKED_MESSAGE
+            return None
+        if request.endpoint in _AUTH_PASSTHROUGH_ENDPOINTS:
+            return None
+
+        revoked_login_url = url_for("auth.login", revoked="1")
+        if wants_json_response():
+            return (
+                jsonify(
+                    {
+                        "error": SESSION_REVOKED_MESSAGE,
+                        "status": "login_required",
+                        "session_revoked": True,
+                        "login_url": revoked_login_url,
+                    }
+                ),
+                401,
+            )
+
+        session["login_prompt"] = SESSION_REVOKED_MESSAGE
+        if request.method == "GET":
+            session["next_url"] = request.full_path.rstrip("?")
+        return redirect(revoked_login_url)
 
     # ------------------------------------------------------------------
     # CSRF protection (CWE-352)

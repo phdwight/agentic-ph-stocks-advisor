@@ -360,12 +360,52 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
     def stream(task_id: str):
         """SSE endpoint that pushes real-time progress events for a task."""
         from ph_stocks_advisor.web.progress import subscribe_progress
+        from ph_stocks_advisor.web.session_guard import (
+            SESSION_REVOKED_MESSAGE,
+            SESSION_TOKEN_KEY,
+            SessionStoreUnavailableError,
+            is_session_active,
+        )
+
+        auth_enabled = deps.get_settings().auth_enabled
+        stream_user = dict(session["user"]) if isinstance(session.get("user"), dict) else None
+        stream_token = session.get(SESSION_TOKEN_KEY)
+        login_url = url_for("auth.login", revoked="1")
 
         def generate():
-            for event in subscribe_progress(task_id):
+            revoked = False
+
+            def _should_stop() -> bool:
+                nonlocal revoked
+                if not auth_enabled or stream_user is None:
+                    return False
+                with app.app_context():
+                    try:
+                        active = is_session_active(stream_user, stream_token, use_request_cache=False)
+                    except SessionStoreUnavailableError:
+                        return False
+                if not active:
+                    revoked = True
+                    return True
+                return False
+
+            for event in subscribe_progress(task_id, should_stop=_should_stop):
                 yield f"data: {json.dumps(event)}\n\n"
                 if event.get("done"):
-                    break
+                    return
+            if revoked:
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "done": True,
+                            "session_revoked": True,
+                            "login_url": login_url,
+                            "error": SESSION_REVOKED_MESSAGE,
+                        }
+                    )
+                    + "\n\n"
+                )
 
         return Response(
             generate(),
