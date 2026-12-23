@@ -477,15 +477,68 @@ document.addEventListener("DOMContentLoaded", () => {
           delete activeSources[sym];
         }
         try {
-          await fetch(`/cancel/${taskId}`, {
+          const cancelResp = await fetch(`/cancel/${taskId}`, {
             method: "POST",
             headers: { "X-CSRFToken": document.querySelector('meta[name="csrf-token"]')?.content || "" },
           });
+          if (cancelResp.status === 401 || (cancelResp.redirected && cancelResp.url.includes("/auth/login"))) {
+            const cancelData = await cancelResp.json().catch(() => ({}));
+            _redirectOnUnauthorized(cancelResp, cancelData);
+            return;
+          }
         } catch { /* best-effort */ }
         removeTask(sym);
         renderTracker();
       });
     });
+  }
+
+  /* ================================================================== */
+  /*  Unauthorized / session-revoked redirect helper                    */
+  /* ================================================================== */
+
+  function _safeLoginUrl(url) {
+    if (typeof url === "string" && url.startsWith("/") && !url.startsWith("//")) {
+      return url;
+    }
+    return "/auth/login";
+  }
+
+  function _clearUserStorageOnEviction() {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch { /* ignore */ }
+    try {
+      sessionStorage.removeItem(STALE_NOTICE_KEY);
+    } catch { /* ignore */ }
+  }
+
+  function _closeAllSources() {
+    Object.keys(activeSources).forEach((k) => {
+      try {
+        activeSources[k].close();
+      } catch { /* ignore */ }
+      delete activeSources[k];
+    });
+  }
+
+  function _redirectOnUnauthorized(resp, data) {
+    if (data && data.session_revoked) {
+      _clearUserStorageOnEviction();
+    }
+    _closeAllSources();
+    let dest = _safeLoginUrl(data && data.login_url);
+    if (resp && resp.redirected && resp.url && resp.url.includes("/auth/login")) {
+      try {
+        const parsed = new URL(resp.url, window.location.href);
+        if (parsed.origin === window.location.origin) {
+          dest = parsed.pathname + parsed.search;
+        }
+      } catch { /* keep fallback */ }
+    } else if (data && data.session_revoked && !data.login_url) {
+      dest = "/auth/login?revoked=1";
+    }
+    window.location.href = dest;
   }
 
   /* ================================================================== */
@@ -548,7 +601,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const data = await resp.json();
 
       if (resp.status === 401 || data.status === "login_required" || data.login_url) {
-        const loginUrl = data.login_url || "/auth/login";
+        if (data.session_revoked) {
+          _clearUserStorageOnEviction();
+          _closeAllSources();
+        }
+        const loginUrl = _safeLoginUrl(data.login_url);
         if (window.OptimisticNav) {
           await window.OptimisticNav.navigate(loginUrl);
         } else {
@@ -634,6 +691,11 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const data = JSON.parse(event.data);
 
+        if (data.session_revoked) {
+          _redirectOnUnauthorized(null, data);
+          return;
+        }
+
         // Update the step indicator with the real server label.
         if (!data.done) {
           updateTask(symbol, "pending", {
@@ -678,7 +740,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const interval = setInterval(async () => {
       try {
         const resp = await fetch(`/status/${taskId}`, { priority: "low" });
-        const data = await resp.json();
+        const data = await resp.json().catch(() => ({}));
+
+        if (resp.status === 401 || (resp.redirected && resp.url.includes("/auth/login"))) {
+          clearInterval(interval);
+          _redirectOnUnauthorized(resp, data);
+          return;
+        }
 
         if (data.done) {
           clearInterval(interval);

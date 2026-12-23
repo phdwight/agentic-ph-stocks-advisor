@@ -74,6 +74,11 @@ from ph_stocks_advisor.infra.repository import (
     WebAuthnCredentialRecord,
 )
 from ph_stocks_advisor.web.auth import _safe_redirect_url
+from ph_stocks_advisor.web.session_guard import (
+    SESSION_TOKEN_KEY,
+    begin_authenticated_session,
+    is_session_active,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +170,14 @@ def _user_handle(oid: str) -> bytes:
 
 def _session_user() -> dict | None:
     """The genuinely authenticated user (ignores the auth-disabled dev user)."""
-    return session.get("user")
+    user = session.get("user")
+    if not user:
+        return None
+    if get_settings().auth_enabled and not is_session_active(user, session.get(SESSION_TOKEN_KEY)):
+        session.pop("user", None)
+        session.pop(SESSION_TOKEN_KEY, None)
+        return None
+    return user
 
 
 def _complete_login(oid: str, name: str, email: str, provider: str = "passkey") -> None:
@@ -175,7 +187,7 @@ def _complete_login(oid: str, name: str, email: str, provider: str = "passkey") 
     for a one-time code) — not the account's original provider.
     """
     repo: UserStore = get_repository()
-    session["user"] = {
+    user_dict: dict[str, Any] = {
         "name": name,
         "email": email,
         "oid": oid,
@@ -184,7 +196,8 @@ def _complete_login(oid: str, name: str, email: str, provider: str = "passkey") 
     }
     db_user = repo.get_user(oid)
     if db_user:
-        session["user"]["user_type"] = db_user.user_type
+        user_dict["user_type"] = db_user.user_type
+    begin_authenticated_session(user_dict, rotate_csrf=False)
     logger.info("%s sign-in: %s", provider.capitalize(), email)
 
 

@@ -133,6 +133,29 @@ document.addEventListener("DOMContentLoaded", () => {
   /*  Delete holding                                                  */
   /* ================================================================ */
 
+  function _redirectIfUnauthorized(resp, data) {
+    if (resp.redirected && resp.url && resp.url.includes("/auth/login")) {
+      try {
+        const parsed = new URL(resp.url, window.location.href);
+        if (parsed.origin === window.location.origin) {
+          window.location.href = parsed.pathname + parsed.search;
+          return true;
+        }
+      } catch { /* fall through */ }
+      window.location.href = "/auth/login";
+      return true;
+    }
+    if (resp.status === 401) {
+      const target =
+        data && typeof data.login_url === "string" && data.login_url.startsWith("/") && !data.login_url.startsWith("//")
+          ? data.login_url
+          : "/auth/login";
+      window.location.href = target;
+      return true;
+    }
+    return false;
+  }
+
   if (deleteBtn) {
     deleteBtn.addEventListener("click", async () => {
       deleteBtn.disabled = true;
@@ -143,6 +166,7 @@ document.addEventListener("DOMContentLoaded", () => {
         });
         if (!resp.ok) {
           const data = await resp.json().catch(() => ({}));
+          if (_redirectIfUnauthorized(resp, data)) return;
           showError(data.error || "Failed to delete holding.");
           return;
         }
@@ -209,6 +233,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       if (!saveResp.ok) {
         const data = await saveResp.json().catch(() => ({}));
+        if (_redirectIfUnauthorized(saveResp, data)) return;
         showError(data.error || "Failed to save holding.");
         return;
       }
@@ -229,6 +254,7 @@ document.addEventListener("DOMContentLoaded", () => {
       );
       if (!analyseResp.ok) {
         const data = await analyseResp.json().catch(() => ({}));
+        if (_redirectIfUnauthorized(analyseResp, data)) return;
         // On cooldown (429): save succeeded, close modal, show info inline.
         if (analyseResp.status === 429) {
           closeModal();
@@ -265,7 +291,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const iv = setInterval(async () => {
       try {
         const resp = await fetch(`/status/${taskId}`, { priority: "low" });
-        const data = await resp.json();
+        const data = await resp.json().catch(() => ({}));
+        if (_redirectIfUnauthorized(resp, data)) {
+          clearInterval(iv);
+          return;
+        }
 
         if (data.done || data.state === "SUCCESS" || data.state === "FAILURE") {
           clearInterval(iv);
@@ -288,7 +318,8 @@ document.addEventListener("DOMContentLoaded", () => {
           const reportResp = await fetch(
             `/api/portfolio-report/${encodeURIComponent(symbol)}`
           );
-          const reportData = await reportResp.json();
+          const reportData = await reportResp.json().catch(() => ({}));
+          if (_redirectIfUnauthorized(reportResp, reportData)) return;
 
           hideInlineProgress();
 

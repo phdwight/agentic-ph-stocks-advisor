@@ -55,6 +55,16 @@ def _disable_langfuse_tracing():
             os.environ[k] = v
 
 
+@pytest.fixture(autouse=True)
+def _reset_session_guard():
+    """Keep in-process active-session fallback state isolated between tests."""
+    from ph_stocks_advisor.web.session_guard import _reset_session_guard_store
+
+    _reset_session_guard_store()
+    yield
+    _reset_session_guard_store()
+
+
 from ph_stocks_advisor.data.models import (  # noqa: E402
     AdvisorState,
     ControversyAnalysis,
