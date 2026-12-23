@@ -2,11 +2,13 @@
  * Passkey (WebAuthn) sign-in — email-first.
  *
  * "Continue" sends the typed email to the server, which picks the method:
- * an account with a passkey runs the authentication ceremony; an account
- * without one (or an email with no account yet) is emailed a one-time
- * 6-digit code, and the form switches to a code field (plus name + consent
- * for a brand-new account). "Create an account" reveals a name field and
- * runs passkey registration.
+ * an account with a passkey runs the authentication ceremony — and if the
+ * passkey is not found on this device, falls back to emailing a 1-minute
+ * single-use 6-digit code; an account without a passkey (or an email with
+ * no account yet) is immediately emailed a 1-minute single-use 6-digit code,
+ * and the form switches to a code field (plus name + consent for a brand-new
+ * account). "Create an account" reveals a name field and runs passkey
+ * registration.
  * All POSTs carry the CSRF token.
  */
 (function () {
@@ -15,10 +17,12 @@
   const form = document.getElementById("passkey-form");
   if (!form) return; // No passkey UI — leave OAuth as the path.
 
-  // Without WebAuthn the emailed-code path still works; only the passkey
-  // ceremonies need it, and they report the problem when they're reached.
+  // Without WebAuthn the emailed-code path still works; only passkey
+  // registration requires WebAuthn (login automatically falls back to an
+  // emailed code when no passkey is available on this device).
   const webauthnOK = !!window.PublicKeyCredential;
   const NO_WEBAUTHN_MSG = "This browser doesn't support passkeys. Use a recovery sign-in below.";
+  const LOGIN_CODE_TTL_SECONDS = 60;
 
   const emailInput = document.getElementById("pk-email");
   const nameInput = document.getElementById("pk-name");
@@ -32,18 +36,35 @@
   const codeEmailEl = document.getElementById("pk-code-email");
   const codeLeadEl = document.getElementById("pk-code-lead");
   const codeTailEl = document.getElementById("pk-code-tail");
+  const codeTimerEl = document.getElementById("pk-code-timer");
+  const codeStatusEl = document.getElementById("pk-code-status");
   const resendBtn = document.getElementById("pk-resend");
 
   let mode = "login"; // "login" | "register"
   // Registration is two steps: "form" (email + consent → server emails a
   // code) then "code" (type the code → WebAuthn ceremony).
   let regStage = "form";
-  // Sign-in is "email" (server picks passkey or emailed code) then, for an
-  // email without a passkey, "code" (type the emailed one-time code).
+  // Sign-in is "email" (server picks passkey or emailed code) then, when no
+  // passkey is found, "code" (type the emailed 1-minute single-use code).
   let loginStage = "email";
   let loginNew = false; // code-stage email has no account yet → name + consent
   let loginEmail = ""; // the (normalised) address the sign-in code went to
-  let sendSeq = 0; // cancels stale optimistic code-stage transitions on mode switch
+  let loginFallback = false; // true when entered after passkey-not-found fallback
+  let loginCodeExpiresAt = 0; // monotonic ms timestamp when the active login code expires
+  let loginCodeExpired = false;
+  let loginTimerId = null;
+  let lastTimerLabel = "";
+  let announced15s = false;
+  let submitInFlight = false;
+  let verifyInFlight = false;
+  let sendSeq = 0; // cancels stale in-flight async transitions on mode switch / email edit
+
+  const monotonicNow = () =>
+    typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+
+  function announceStatus(msg) {
+    if (codeStatusEl) codeStatusEl.textContent = msg;
+  }
 
   const csrf = () =>
     document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
@@ -175,7 +196,11 @@
   }
 
   async function doLogin(rawOptions) {
-    if (!webauthnOK) throw userError(NO_WEBAUTHN_MSG);
+    if (!webauthnOK || !navigator.credentials || typeof navigator.credentials.get !== "function") {
+      const err = new Error(NO_WEBAUTHN_MSG);
+      err.name = "NoWebAuthnError";
+      throw err;
+    }
     const rpId = rawOptions.rpId;
     const publicKey =
       typeof PublicKeyCredential.parseRequestOptionsFromJSON === "function"
@@ -191,6 +216,11 @@
 
     busy(true, "Waiting for passkey…");
     const cred = await navigator.credentials.get({ publicKey });
+    if (!cred) {
+      const err = new Error("No passkey credential returned.");
+      err.name = "NotAllowedError";
+      throw err;
+    }
     busy(true, "Signing in…");
     const payload =
       typeof cred.toJSON === "function"
@@ -300,7 +330,7 @@
     }
   }
 
-  /** Ask the server to (re)email a code for the current flow; true on success. */
+  /** Ask the server to (re)email a code for the current flow; returns parsed JSON on success or null on failure. */
   async function sendCode(email) {
     const resp =
       mode === "register"
@@ -309,17 +339,134 @@
             accept_disclaimer: true, // the server re-checks; the UI cannot be the only gate
           })
         : await postJSON("/auth/passkey/login/send-code", { email });
-    if (resp.ok) return true;
     let data = {};
     try {
       data = (await resp.json()) || {};
     } catch {
       /* non-JSON body — fall through to the generic message */
     }
-    // The account gained a passkey — go back so "Continue" runs the ceremony.
-    if (data.use_passkey && mode === "login") leaveLoginCodeStage();
+    if (resp.ok) return data;
     showError(data.error || "Couldn't send the code. Try again.");
-    return false;
+    return null;
+  }
+
+  function isPasskeyNotFoundError(err) {
+    if (!err || !err.name) return false;
+    return (
+      err.name === "NotAllowedError" ||
+      err.name === "InvalidStateError" ||
+      err.name === "NotSupportedError" ||
+      err.name === "SecurityError" ||
+      err.name === "UnknownError" ||
+      err.name === "NoWebAuthnError"
+    );
+  }
+
+  function isStaleLoginFlow(seq, email) {
+    return seq !== sendSeq || mode !== "login" || (emailInput.value || "").trim().toLowerCase() !== email.toLowerCase();
+  }
+
+  /** Passkey wasn't found or couldn't be completed on this device — request a
+   *  1-minute single-use emailed sign-in code and switch to the code stage. */
+  async function fallbackToLoginCode(email, seq) {
+    if (isStaleLoginFlow(seq, email)) return;
+    busy(true, "Passkey not found — sending code…");
+    const resp = await postJSON("/auth/passkey/login/send-code", { email, fallback: true });
+    if (isStaleLoginFlow(seq, email)) return;
+    if (!resp.ok) throw await beginError(resp);
+    const info = await resp.json();
+    if (isStaleLoginFlow(seq, email)) return;
+    enterLoginCodeStage(email, { ...info, passkey_fallback: true });
+  }
+
+  function formatCountdown(seconds) {
+    const s = Math.max(0, Math.ceil(seconds));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${String(rem).padStart(2, "0")}`;
+  }
+
+  function stopLoginTimer() {
+    if (loginTimerId !== null) {
+      clearInterval(loginTimerId);
+      loginTimerId = null;
+    }
+  }
+
+  function hideCodeTimer() {
+    stopLoginTimer();
+    loginCodeExpired = false;
+    loginCodeExpiresAt = 0;
+    lastTimerLabel = "";
+    announced15s = false;
+    if (codeTimerEl) {
+      codeTimerEl.style.display = "none";
+      codeTimerEl.textContent = "";
+      codeTimerEl.classList.remove("is-expired");
+    }
+    announceStatus("");
+  }
+
+  function markLoginCodeExpired() {
+    stopLoginTimer();
+    loginCodeExpired = true;
+    loginCodeExpiresAt = 0;
+    lastTimerLabel = "";
+    if (codeTimerEl) {
+      codeTimerEl.textContent = "Code expired. Request a new code to sign in.";
+      codeTimerEl.classList.add("is-expired");
+      codeTimerEl.style.display = "";
+    }
+    announceStatus("Sign-in code expired. Request a new code to sign in.");
+    if (resendBtn && mode === "login" && loginStage === "code") {
+      resendBtn.disabled = false;
+      resendBtn.textContent = "Code expired? Send a new code";
+    }
+    syncConsentState();
+  }
+
+  function startLoginTimer(expiresInSeconds) {
+    stopLoginTimer();
+    const ttl =
+      typeof expiresInSeconds === "number" && expiresInSeconds > 0 ? expiresInSeconds : LOGIN_CODE_TTL_SECONDS;
+    loginCodeExpired = false;
+    loginCodeExpiresAt = monotonicNow() + ttl * 1000;
+    lastTimerLabel = "";
+    announced15s = ttl <= 15;
+    announceStatus(`Single-use sign-in code expires in ${Math.ceil(ttl)} seconds.`);
+    const render = () => {
+      if (mode !== "login" || loginStage !== "code") {
+        stopLoginTimer();
+        return;
+      }
+      const remaining = (loginCodeExpiresAt - monotonicNow()) / 1000;
+      if (remaining <= 0) {
+        // If a verification request is already in flight, wait until it
+        // settles (keep the interval running so a non-expired error or network
+        // failure still transitions cleanly to expired once verifyInFlight ends).
+        if (verifyInFlight) return;
+        markLoginCodeExpired();
+        return;
+      }
+      if (!announced15s && remaining <= 15) {
+        announced15s = true;
+        announceStatus("15 seconds remaining to enter your sign-in code.");
+      }
+      const label = formatCountdown(remaining);
+      if (label === lastTimerLabel) return;
+      lastTimerLabel = label;
+      if (codeTimerEl) {
+        codeTimerEl.textContent = `Code expires in ${label} (single-use)`;
+        codeTimerEl.classList.remove("is-expired");
+        codeTimerEl.style.display = "";
+      }
+      if (resendBtn && !resendBtn.classList.contains("is-busy")) {
+        resendBtn.disabled = true;
+        resendBtn.textContent = `Request a new code in ${label}`;
+      }
+    };
+    render();
+    loginTimerId = setInterval(render, 250);
   }
 
   function setCodeHint(lead, email, tail) {
@@ -330,6 +477,7 @@
 
   function enterCodeStage(email, opts) {
     regStage = "code";
+    hideCodeTimer();
     const pending = !!(opts && opts.pending);
     if (pending) {
       setCodeHint(
@@ -345,7 +493,10 @@
     // Email stays visible (and typable: editing it just means the code
     // won't match, and the server rejects a mismatched email anyway).
     nameInput.style.display = "none";
-    if (resendBtn) resendBtn.disabled = pending;
+    if (resendBtn) {
+      resendBtn.textContent = "Didn't get it? Resend the code";
+      resendBtn.disabled = pending;
+    }
     syncConsentState();
     if (codeInput) codeInput.focus();
   }
@@ -359,27 +510,37 @@
     regStage = "form";
     if (codeBlock) codeBlock.style.display = "none";
     if (codeInput) codeInput.value = "";
-    if (resendBtn) resendBtn.disabled = false;
+    if (resendBtn) {
+      resendBtn.textContent = "Didn't get it? Resend the code";
+      resendBtn.disabled = false;
+    }
     syncConsentState();
   }
 
-  /** No passkey for this email — a sign-in code was emailed (or, if
+  /** No passkey found (none registered for this email, or none found on this
+   *  device) — a 1-minute single-use sign-in code was emailed (or, if
    *  ``info.sent`` is false, one sent moments ago is still valid). */
   function enterLoginCodeStage(email, info) {
     loginStage = "code";
     loginNew = !!info.new_account;
+    loginFallback = !!info.passkey_fallback;
     loginEmail = (info.email || email).toLowerCase();
-    setCodeHint(
-      info.sent === false ? "We already emailed a 6-digit sign-in code to" : "We emailed a 6-digit sign-in code to",
-      loginEmail,
-      loginNew
-        ? "There's no account for this email yet — enter the code, your name, and accept the terms below to create one."
-        : "Enter it below to sign in."
-    );
+    const lead = loginFallback
+      ? info.sent === false
+        ? "Passkey not found — we already emailed a 6-digit sign-in code to"
+        : "Passkey not found — we emailed a 6-digit sign-in code to"
+      : info.sent === false
+        ? "We already emailed a 6-digit sign-in code to"
+        : "We emailed a 6-digit sign-in code to";
+    const tail = loginNew
+      ? "There's no account for this email yet — enter the code within 1 minute, add your name, and accept the terms below to create one."
+      : "Enter it within 1 minute to sign in. This code can only be used once.";
+    setCodeHint(lead, loginEmail, tail);
     if (codeBlock) codeBlock.style.display = "";
     if (codeInput) codeInput.value = "";
     // A new account gets a display name, like passkey sign-up.
     nameInput.style.display = loginNew ? "" : "none";
+    startLoginTimer(info.expires_in);
     syncConsentState();
     if (codeInput) codeInput.focus();
   }
@@ -387,9 +548,15 @@
   function leaveLoginCodeStage() {
     loginStage = "email";
     loginNew = false;
+    loginFallback = false;
     loginEmail = "";
+    hideCodeTimer();
     if (codeBlock) codeBlock.style.display = "none";
     if (codeInput) codeInput.value = "";
+    if (resendBtn) {
+      resendBtn.textContent = "Didn't get it? Resend the code";
+      resendBtn.disabled = false;
+    }
     if (mode === "login") nameInput.style.display = "none";
     syncConsentState();
   }
@@ -398,6 +565,7 @@
   const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
   async function handleSubmit() {
+    if (submitInFlight) return;
     clearError();
     const email = (emailInput.value || "").trim();
     if (!EMAIL_RE.test(email) || email.length > 254) {
@@ -416,17 +584,19 @@
         showError(NO_WEBAUTHN_MSG);
         return;
       }
+      submitInFlight = true;
       const seq = ++sendSeq;
       enterCodeStage(email, { pending: true });
       busy(true, "Sending code…");
       let ok = false;
       try {
-        ok = await sendCode(email);
+        ok = !!(await sendCode(email));
       } catch {
         if (seq === sendSeq && mode === "register") {
           showError("Couldn't send the code. Check your connection and try again.");
         }
       } finally {
+        submitInFlight = false;
         if (seq === sendSeq && mode === "register") {
           if (ok) {
             confirmCodeStage(email);
@@ -443,6 +613,10 @@
     }
 
     const loginByCode = mode === "login" && loginStage === "code";
+    if (loginByCode && loginCodeExpired) {
+      showError("That sign-in code has expired. Request a new one.");
+      return;
+    }
     let code = "";
     if (mode === "register" || loginByCode) {
       code = (codeInput && codeInput.value ? codeInput.value : "").replace(/\s+/g, "");
@@ -457,25 +631,49 @@
       codeInput?.setAttribute("aria-invalid", "false");
     }
 
+    const activeMode = mode;
+    const seq = ++sendSeq;
     let redirecting = false;
+    submitInFlight = true;
+    verifyInFlight = loginByCode;
     busy(true, mode === "register" || loginByCode ? "Verifying code…" : "Working…");
     try {
       let resp;
-      if (mode === "register") {
+      if (activeMode === "register") {
         resp = await doRegister(email, name, code);
       } else if (loginByCode) {
         resp = await doCodeLogin(email, code, name);
       } else {
         const begin = await beginLogin(email);
+        if (isStaleLoginFlow(seq, email)) return;
         if (begin.otp) {
-          // No passkey on this account (or no account yet) — a code was emailed.
+          // No passkey registered for this email — a 1-minute code was emailed.
           enterLoginCodeStage(email, begin);
           return;
         }
-        resp = await doLogin(begin);
+        // Account has a passkey in the DB — try WebAuthn first; if no matching
+        // passkey is found on this device, fall back to a 1-minute email code.
+        try {
+          resp = await doLogin(begin);
+        } catch (passkeyErr) {
+          if (isStaleLoginFlow(seq, email)) return;
+          console.error("[passkey] login ceremony failed, checking email-code fallback:", passkeyErr);
+          if (isPasskeyNotFoundError(passkeyErr)) {
+            await fallbackToLoginCode(email, seq);
+            return;
+          }
+          throw passkeyErr;
+        }
+        if (isStaleLoginFlow(seq, email)) return;
+        if (!resp.ok && resp.status === 401) {
+          await fallbackToLoginCode(email, seq);
+          return;
+        }
       }
+      if (seq !== sendSeq || mode !== activeMode) return;
       const data = await resp.json().catch(() => ({}));
       if (resp.ok && data.ok) {
+        stopLoginTimer();
         const dest = data.redirect || "/";
         redirecting = true;
         busy(true, "Redirecting…");
@@ -492,44 +690,43 @@
         }
         return;
       }
-      // The account gained a passkey since the code went out — step back
-      // so "Continue" runs the passkey ceremony instead.
-      if (data.use_passkey && loginByCode) leaveLoginCodeStage();
+      if (loginByCode && data.expired) {
+        markLoginCodeExpired();
+      }
       showError(data.error || "Something went wrong. Try again.");
     } catch (err) {
+      if (seq !== sendSeq || mode !== activeMode) return;
       // Log the real cause for support/diagnosis; the visible text stays
       // user-appropriate but is no longer a single catch-all.
-      console.error("[passkey]", mode, err && err.name, err && err.message, err);
+      console.error("[passkey]", activeMode, err && err.name, err && err.message, err);
 
       if (err && err.name === "BeginError" && err.serverMessage) {
         // The server explained itself (already registered, terms not
-        // accepted, invalid email) — show that, don't bury it.
+        // accepted, invalid email, cooldown) — show that, don't bury it.
         showError(err.serverMessage);
       } else if (loginByCode) {
         showError("Couldn't sign you in right now. Check your connection and try again.");
-      } else if (err && err.name === "InvalidStateError") {
+      } else if (activeMode === "register" && err && err.name === "InvalidStateError") {
         showError(
-          mode === "register"
-            ? "This device already has a passkey for that email. Sign in instead — or remove the old passkey in your device's password settings and try again."
-            : "That passkey can't be used here. Try a recovery sign-in."
+          "This device already has a passkey for that email. Sign in instead — or remove the old passkey in your device's password settings and try again."
         );
-      } else if (err && err.name === "NotAllowedError") {
+      } else if (activeMode === "register" && err && err.name === "NotAllowedError") {
         showError(
-          mode === "register"
-            ? "The passkey prompt was dismissed, timed out, or your device refused to create a second passkey for this email. If you previously had an account here, remove the old passkey in your device's password settings and try again."
-            : "The passkey prompt was dismissed or timed out. Try again, or use a recovery sign-in."
+          "The passkey prompt was dismissed, timed out, or your device refused to create a second passkey for this email. If you previously had an account here, remove the old passkey in your device's password settings and try again."
         );
-      } else if (err && (err.name === "SecurityError" || err.name === "NotSupportedError")) {
+      } else if (activeMode === "register" && err && (err.name === "SecurityError" || err.name === "NotSupportedError")) {
         showError("Passkeys aren't available on this connection or device. Use a recovery sign-in.");
       } else {
         showError(
-          mode === "register"
+          activeMode === "register"
             ? "Couldn't create a passkey. Try again, or use a recovery sign-in."
-            : "Couldn't sign you in with a passkey. Check the email and try again."
+            : "Couldn't sign you in right now. Check your connection and try again."
         );
       }
     } finally {
-      if (!redirecting) busy(false);
+      submitInFlight = false;
+      verifyInFlight = false;
+      if (!redirecting && seq === sendSeq) busy(false);
     }
   }
 
@@ -540,19 +737,24 @@
 
   // Creating an account requires accepting the disclaimer — both passkey
   // registration and a new account via an emailed sign-in code. The button
-  // stays disabled until the box is ticked; the server independently rejects
-  // an unaccepted sign-up, so this is convenience, not the security boundary.
+  // stays disabled until the box is ticked (or while a login code is expired);
+  // the server independently enforces both gates.
   function syncConsentState() {
     const registering = mode === "register";
-    const newViaCode = mode === "login" && loginStage === "code" && loginNew;
+    const inLoginCode = mode === "login" && loginStage === "code";
+    const newViaCode = inLoginCode && loginNew;
+    const expiredLoginCode = inLoginCode && loginCodeExpired;
     if (consentBlock && acceptBox) {
       // Consent was already given when the registration code was requested
       // — in that code stage the big terms block makes way for the code
       // input. A new account via sign-in code shows it alongside the code.
       consentBlock.style.display = (registering && regStage === "form") || newViaCode ? "" : "none";
-      signinBtn.disabled = (registering || newViaCode) && !acceptBox.checked;
+    }
+    if (signinBtn.classList.contains("is-busy")) return;
+    if (consentBlock && acceptBox) {
+      signinBtn.disabled = expiredLoginCode || ((registering || newViaCode) && !acceptBox.checked);
     } else {
-      signinBtn.disabled = false;
+      signinBtn.disabled = expiredLoginCode;
     }
     signinBtn.classList.toggle("is-disabled", signinBtn.disabled);
     signinBtn.querySelector("span").textContent = idleLabel();
@@ -565,18 +767,30 @@
     });
   }
 
-  // Editing the email after a sign-in code went out means a different
-  // account — drop back to the email step so "Continue" starts afresh.
+  // Editing the email invalidates any in-flight login attempt and, after a
+  // sign-in code went out, drops back to the email step so "Continue" starts afresh.
   emailInput.addEventListener("input", () => {
-    if (mode === "login" && loginStage === "code" && emailInput.value.trim().toLowerCase() !== loginEmail) {
-      leaveLoginCodeStage();
-      clearError();
+    if (mode === "login") {
+      const normalized = emailInput.value.trim().toLowerCase();
+      if (loginStage === "code" && normalized === loginEmail) return;
+      sendSeq += 1;
+      if (submitInFlight) {
+        submitInFlight = false;
+        verifyInFlight = false;
+        busy(false);
+      }
+      if (loginStage === "code") {
+        leaveLoginCodeStage();
+        clearError();
+      }
     }
   });
 
   registerToggle.addEventListener("click", () => {
-    // Switching modes always restarts either flow at step 1.
+    // Switching modes always restarts either flow at step 1 and cancels in-flight work.
     sendSeq += 1;
+    submitInFlight = false;
+    verifyInFlight = false;
     leaveCodeStage();
     leaveLoginCodeStage();
     if (mode === "login") {
@@ -588,7 +802,7 @@
       nameInput.style.display = "none";
       registerToggle.textContent = "New here? Create an account with a passkey";
     }
-    syncConsentState();
+    busy(false);
     clearError();
   });
 
@@ -596,26 +810,59 @@
     resendBtn.addEventListener("click", async () => {
       clearError();
       const email = (emailInput.value || "").trim();
+      const activeMode = mode;
+      const seq = ++sendSeq;
       resendBtn.disabled = true;
       resendBtn.classList.add("is-busy");
       resendBtn.textContent = "Sending code…";
       try {
-        if (await sendCode(email)) {
+        const data = await sendCode(email);
+        if (seq !== sendSeq || mode !== activeMode) return;
+        if (data) {
           resendBtn.classList.remove("is-busy");
-          resendBtn.textContent = "Code sent — check your inbox.";
-          setTimeout(() => {
-            resendBtn.textContent = "Didn't get it? Resend the code";
-            resendBtn.disabled = false;
-          }, 5000);
+          if (mode === "login" && loginStage === "code") {
+            if (codeInput) {
+              codeInput.value = "";
+              codeInput.focus();
+            }
+            setCodeHint(
+              "We emailed a new 6-digit sign-in code to",
+              loginEmail || email.toLowerCase(),
+              loginNew
+                ? "Enter the new code within 1 minute, add your name, and accept the terms below to create your account."
+                : "Enter the new code within 1 minute to sign in. This code can only be used once."
+            );
+            startLoginTimer(data.expires_in);
+            syncConsentState();
+            return;
+          }
+          if (mode === "register" && regStage === "code") {
+            resendBtn.textContent = "Code sent — check your inbox.";
+            setTimeout(() => {
+              if (seq === sendSeq && mode === "register" && regStage === "code") {
+                resendBtn.textContent = "Didn't get it? Resend the code";
+                resendBtn.disabled = false;
+              }
+            }, 5000);
+          }
           return;
         }
       } catch {
-        showError("Couldn't send the code. Check your connection and try again.");
+        if (seq === sendSeq && mode === activeMode) {
+          showError("Couldn't send the code. Check your connection and try again.");
+        }
       } finally {
         resendBtn.classList.remove("is-busy");
-        if (resendBtn.disabled && resendBtn.textContent.indexOf("sent") === -1) {
-          resendBtn.textContent = "Didn't get it? Resend the code";
-          resendBtn.disabled = false;
+        if (seq === sendSeq && mode === activeMode) {
+          if (mode === "login" && loginStage === "code") {
+            if (loginTimerId === null) {
+              resendBtn.textContent = loginCodeExpired ? "Code expired? Send a new code" : "Didn't get it? Resend the code";
+              resendBtn.disabled = false;
+            }
+          } else if (resendBtn.disabled && resendBtn.textContent.indexOf("sent") === -1) {
+            resendBtn.textContent = "Didn't get it? Resend the code";
+            resendBtn.disabled = false;
+          }
         }
       }
     });

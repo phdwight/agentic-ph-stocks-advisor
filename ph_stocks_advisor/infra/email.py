@@ -158,6 +158,10 @@ def _shell(inner: str) -> str:
 """
 
 
+def _minute_label(expires_minutes: int) -> str:
+    return f"{expires_minutes} minute" if expires_minutes == 1 else f"{expires_minutes} minutes"
+
+
 def build_verification_email(*, code: str, expires_minutes: int) -> tuple[str, str]:
     """Build ``(subject, html)`` for a registration verification code.
 
@@ -177,7 +181,7 @@ def build_verification_email(*, code: str, expires_minutes: int) -> tuple[str, s
         {_html.escape(code)}
       </p>
       <p style="{_FONT}font-size:13px;color:{_MUTED};margin:0 0 4px;">
-        The code expires in {expires_minutes} minutes.
+        The code expires in {_minute_label(expires_minutes)}.
       </p>
       <p style="{_FONT}font-size:12px;color:{_MUTED};margin:16px 0 0;line-height:1.5;">
         If you didn't try to create an account, you can ignore this email —
@@ -187,9 +191,9 @@ def build_verification_email(*, code: str, expires_minutes: int) -> tuple[str, s
 
 
 def build_login_code_email(*, code: str, expires_minutes: int) -> tuple[str, str]:
-    """Build ``(subject, html)`` for a one-time sign-in code (accounts without
-    a passkey). Same layout as the verification email; the code is in the
-    subject for the same reason."""
+    """Build ``(subject, html)`` for a one-time sign-in code (sent when no
+    passkey is found for the account or on the current device). Same layout
+    as the verification email; the code is in the subject for fast preview."""
     subject = f"{code} is your PH Stock Advisor sign-in code"
     inner = f"""\
       <p style="{_KICKER}">Sign in</p>
@@ -203,7 +207,7 @@ def build_login_code_email(*, code: str, expires_minutes: int) -> tuple[str, str
         {_html.escape(code)}
       </p>
       <p style="{_FONT}font-size:13px;color:{_MUTED};margin:0 0 4px;">
-        The code expires in {expires_minutes} minutes and can be used once.
+        The code expires in {_minute_label(expires_minutes)} and can only be used once.
       </p>
       <p style="{_FONT}font-size:12px;color:{_MUTED};margin:16px 0 0;line-height:1.5;">
         If you didn't try to sign in, you can ignore this email — nobody can

@@ -70,12 +70,15 @@
       {# Emailed 6-digit code — shared by two flows. Registration step 2:
          revealed after the verification code is emailed; the server refuses
          to start the WebAuthn ceremony for a new account without it.
-         Sign-in: revealed when the email has no passkey (or no account yet);
-         passkey.js rewrites the lead/tail text for that case. #}
+         Sign-in: revealed when no passkey is found (either none registered
+         for the email, or none found on the current device); login codes
+         expire after 1 minute and cannot be reused. #}
       <div id="pk-code-block" style="display:none;">
         <p class="code-hint"><span id="pk-code-lead">We emailed a 6-digit code to</span>
           <strong id="pk-code-email"></strong>.
           <span id="pk-code-tail">Enter it below to confirm your email.</span></p>
+        <p id="pk-code-timer" class="code-timer" role="timer" style="display:none;"></p>
+        <p id="pk-code-status" class="sr-only" role="status" aria-live="polite"></p>
         <label for="pk-code" class="sr-only">6-digit verification code</label>
         <input type="text" id="pk-code" name="code" placeholder="6-digit code"
                inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"
@@ -133,8 +136,9 @@
         Google are kept as a recovery option if you lose your device.
       </p>
       <p>
-        <strong>No passkey?</strong> Just enter your email — we'll send you a
-        one-time 6-digit sign-in code instead.
+        <strong>Passkey not found?</strong> Just enter your email — if no
+        passkey is found for your account or on this device, we'll email you a
+        single-use 6-digit sign-in code that expires in 1 minute.
       </p>
       <p>
         <strong>New device?</strong> Your passkey follows you — it syncs

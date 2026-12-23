@@ -27,8 +27,8 @@ Client-side JavaScript modules and PWA assets for service worker registration, t
 - `[portfolio.js:form]` - Holding submission requires both `shares` and `avgCost` to be valid positive numbers (`> 0`).
 - `[portfolio.js:pollTask]` - When `portfolioTaskId` is present (chained base + portfolio tasks), the base task must finish before polling switches to `portfolioTaskId` and fetches the report.
 - `[passkey.js:EMAIL_RE]` & `[passkey.js:handleSubmit]` - Email input must match `/^[^@\s]+@[^@\s]+\.[^@\s]+$/` and have length `<= 254`; verification code must match `/^\d{6}$/` during code verification stages.
-- `[passkey.js:webauthnOK]` - Passkey registration (`regStage === 'form'`) and WebAuthn login (`doLogin`) require `!!window.PublicKeyCredential`.
-- `[passkey.js:syncConsentState]` - `#pk-signin` button is disabled whenever creating a new account and `#pk-accept` is unchecked.
+- `[passkey.js:webauthnOK]` - Passkey registration (`regStage === 'form'`) requires `!!window.PublicKeyCredential`; login falls back to a 1-minute single-use emailed code when WebAuthn is unavailable or no passkey is found on the device.
+- `[passkey.js:syncConsentState]` - `#pk-signin` button is disabled whenever creating a new account with `#pk-accept` unchecked, or when the active 1-minute login passcode has expired.
 - `[report-viz.js:enhance52WeekRange]` - Only inserts a 52-week progress bar when both low and high prices are matched and `high > low` (`fillPct` is clamped to `[0, 100]`, or `50` if current price is absent).
 - `[report-viz.js:injectMovementTrendline]` - Requires `data-movement-prices` on `.agent-grid` to parse as a JSON array with `prices.length >= 2` and a matching `.agent-card` whose `.agent-name` contains `'movement'` or `'trend'`.
 
