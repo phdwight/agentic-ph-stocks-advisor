@@ -13,6 +13,7 @@ enabling the worker to live in a separate container.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import secrets
 import tomllib
@@ -297,12 +298,14 @@ def create_app() -> Flask:
     # Register domain blueprints and route groups.
     app.register_blueprint(auth_bp)
     from ph_stocks_advisor.web.analysis_routes import register_analysis_routes
+    from ph_stocks_advisor.web.llm_keys_routes import create_llm_keys_blueprint
     from ph_stocks_advisor.web.meta_routes import register_meta_routes
     from ph_stocks_advisor.web.passkey import passkey_bp
     from ph_stocks_advisor.web.portfolio_routes import create_portfolio_blueprint
 
     app.register_blueprint(passkey_bp)
     app.register_blueprint(create_portfolio_blueprint(deps))
+    app.register_blueprint(create_llm_keys_blueprint(deps))
 
     # ------------------------------------------------------------------
     # Security headers (CWE-693)
@@ -469,12 +472,20 @@ def create_app() -> Flask:
         if not settings.auth_enabled:
             return None
 
+        json_body = request.get_json(silent=True) if request.is_json else None
         token = (
             request.headers.get("X-CSRFToken")
             or (request.form.get("csrf_token") if request.form else None)
-            or ((request.get_json(silent=True) or {}).get("csrf_token") if request.is_json else None)
+            or (json_body.get("csrf_token") if isinstance(json_body, dict) else None)
         )
-        if not token or token != session.get("_csrf_token"):
+        expected_token = session.get("_csrf_token")
+        csrf_ok = False
+        if isinstance(token, str) and token and isinstance(expected_token, str) and expected_token:
+            try:
+                csrf_ok = hmac.compare_digest(token.encode("utf-8"), expected_token.encode("utf-8"))
+            except UnicodeEncodeError:
+                csrf_ok = False
+        if not csrf_ok:
             logger.warning("CSRF validation failed for %s %s", request.method, request.path)
             # fetch()/JSON callers can't render an HTML 403, so a generic
             # front-end fallback misreports the real cause (e.g. a dropped
@@ -493,12 +504,22 @@ def create_app() -> Flask:
 
     @app.context_processor
     def inject_user():
-        """Make ``current_user``, ``auth_enabled``, ``csrf_token``, and
-        ``app_version`` available in every template."""
+        """Make ``current_user``, ``auth_enabled``, ``csrf_token``,
+        ``active_llm_provider``, and ``app_version`` available in every template."""
+        user = get_current_user()
+        active_llm_provider: str | None = None
+        if user is not None:
+            try:
+                from ph_stocks_advisor.infra.user_keys import get_active_user_llm_provider, user_key_owner
+
+                active_llm_provider = get_active_user_llm_provider(get_repository(), user_key_owner(user))
+            except Exception:
+                active_llm_provider = None
         return {
-            "current_user": get_current_user(),
+            "current_user": user,
             "auth_enabled": get_settings().auth_enabled,
             "csrf_token": _generate_csrf_token,
+            "active_llm_provider": active_llm_provider,
             "app_version": _app_version(),
             "asset_rev": _asset_rev(),
         }

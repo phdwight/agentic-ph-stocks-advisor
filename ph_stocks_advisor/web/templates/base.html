@@ -57,6 +57,14 @@
           <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         </button>
 
+        {% macro llm_keys_button(active_provider, btn_id="", extra_class="", icon_size=14, show_title=True, label_class="") -%}
+          {%- set provider_label = 'OpenAI' if active_provider == 'openai' else ('Anthropic' if active_provider == 'anthropic' else '') -%}
+          <button type="button"{% if btn_id %} id="{{ btn_id }}"{% endif %} class="nav-keys-btn{% if extra_class %} {{ extra_class }}{% endif %}{% if active_provider %} is-active{% endif %}" data-open-llm-keys aria-haspopup="dialog" aria-controls="llm-keys-modal"{% if show_title %} title="Manage your OpenAI &amp; Anthropic API keys"{% endif %}>
+            <svg width="{{ icon_size }}" height="{{ icon_size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <span{% if label_class %} class="{{ label_class }}"{% endif %}>API Keys</span>
+            <span class="nav-keys-badge" data-keys-badge {% if not active_provider %}hidden{% endif %}>{{ provider_label }}</span>
+          </button>
+        {%- endmacro %}
         {% if current_user %}
         {% set display_name = current_user.name or current_user.email or 'local dev' %}
         <div class="nav-user">
@@ -64,8 +72,10 @@
           <span class="nav-user-name{% if current_user.user_type == 1 %} elevated{% endif %}" title="{{ current_user.email or display_name }}">
             <span class="nav-welcome-label">Welcome,</span> <strong>{{ display_name }}</strong>
           </span>
+          {{ llm_keys_button(active_llm_provider, btn_id="llm-keys-btn", label_class="nav-keys-label") }}
           <a href="{{ url_for('auth.logout') }}" class="nav-logout">Sign Out</a>
           {% else %}
+          {{ llm_keys_button(active_llm_provider, btn_id="llm-keys-btn", label_class="nav-keys-label") }}
           <form method="post" action="{{ url_for('auth.switch_type') }}" class="dev-type-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <span class="nav-user-name{% if current_user.user_type == 1 %} elevated{% endif %}" title="{{ current_user.email or display_name }}">
@@ -90,6 +100,7 @@
       <span class="nav-user-greeting{% if current_user.user_type == 1 %} elevated{% endif %}" title="{{ current_user.email or mobile_display_name }}">
         <span class="nav-welcome-label">Welcome,</span> <strong>{{ mobile_display_name }}</strong>
       </span>
+      {{ llm_keys_button(active_llm_provider, extra_class="nav-keys-btn-mobile", icon_size=13, show_title=False) }}
     </div>
     {% endif %}
   </nav>
@@ -207,6 +218,84 @@
       </ol>
     </div>
   </dialog>
+
+  {% if current_user %}
+  <!-- Customer BYOK API Keys Modal -->
+  <dialog id="llm-keys-modal" class="modal-dialog llm-keys-dialog" closedby="any" aria-labelledby="llm-keys-modal-title">
+    <div class="modal-card llm-keys-card">
+      <div class="modal-header">
+        <h2 id="llm-keys-modal-title" class="modal-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          AI Provider &amp; API Keys
+        </h2>
+        <button type="button" id="llm-keys-close" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body llm-keys-body">
+        <p class="llm-keys-intro">
+          Connect your own <strong>OpenAI</strong> or <strong>Anthropic</strong> API key. Keys are verified live and stored encrypted at rest. Active BYOK keys bypass the daily analysis limit while still reusing fresh same-day cached reports.
+        </p>
+
+        <fieldset class="llm-provider-group">
+          <legend>Active AI Provider</legend>
+          <label class="llm-provider-option">
+            <input type="radio" name="active_llm_provider" value="" checked>
+            <span data-default-provider-label>App Default</span>
+          </label>
+          <label class="llm-provider-option is-disabled">
+            <input type="radio" name="active_llm_provider" value="openai" disabled>
+            <span>OpenAI</span>
+          </label>
+          <label class="llm-provider-option is-disabled">
+            <input type="radio" name="active_llm_provider" value="anthropic" disabled>
+            <span>Anthropic</span>
+          </label>
+        </fieldset>
+
+        <div id="llm-keys-error" class="modal-error" role="alert" style="display:none;"></div>
+        <div id="llm-keys-status" class="modal-success" role="status" aria-live="polite" style="display:none;"></div>
+
+        <form class="llm-key-card llm-key-form" data-provider="openai" autocomplete="off">
+          <div class="llm-key-head">
+            <div>
+              <h3 class="llm-key-name">OpenAI</h3>
+              <p class="llm-key-models" data-models-for="openai">App configured tier models</p>
+            </div>
+            <span class="llm-key-status" data-status-for="openai">Not configured</span>
+          </div>
+          <label for="llm-key-openai" class="sr-only">OpenAI API key</label>
+          <div class="llm-key-input-row">
+            <input type="password" id="llm-key-openai" class="llm-key-input" name="api_key" placeholder="sk-..." autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <button type="button" class="btn btn-secondary btn-sm llm-key-toggle" data-toggle-target="llm-key-openai" aria-label="Show OpenAI API key">Show</button>
+          </div>
+          <div class="llm-key-actions">
+            <button type="button" class="btn btn-danger btn-sm" data-remove-provider="openai" hidden>Remove</button>
+            <button type="submit" class="btn btn-primary btn-sm">Verify &amp; Save</button>
+          </div>
+        </form>
+
+        <form class="llm-key-card llm-key-form" data-provider="anthropic" autocomplete="off">
+          <div class="llm-key-head">
+            <div>
+              <h3 class="llm-key-name">Anthropic</h3>
+              <p class="llm-key-models" data-models-for="anthropic">App configured tier models</p>
+            </div>
+            <span class="llm-key-status" data-status-for="anthropic">Not configured</span>
+          </div>
+          <label for="llm-key-anthropic" class="sr-only">Anthropic API key</label>
+          <div class="llm-key-input-row">
+            <input type="password" id="llm-key-anthropic" class="llm-key-input" name="api_key" placeholder="sk-ant-..." autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <button type="button" class="btn btn-secondary btn-sm llm-key-toggle" data-toggle-target="llm-key-anthropic" aria-label="Show Anthropic API key">Show</button>
+          </div>
+          <div class="llm-key-actions">
+            <button type="button" class="btn btn-danger btn-sm" data-remove-provider="anthropic" hidden>Remove</button>
+            <button type="submit" class="btn btn-primary btn-sm">Verify &amp; Save</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
+  <script src="{{ url_for('static', filename='llm-keys.js') }}?v={{ asset_rev }}" defer></script>
+  {% endif %}
 
   {% block scripts %}{% endblock %}
 </body>

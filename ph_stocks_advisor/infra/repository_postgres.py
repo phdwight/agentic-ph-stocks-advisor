@@ -28,8 +28,11 @@ from ph_stocks_advisor.infra.repository import (
     HoldingRecord,
     PortfolioReportRecord,
     ReportRecord,
+    UserLlmKeyRecord,
+    UserLlmPreferenceRecord,
     UserRecord,
     WebAuthnCredentialRecord,
+    normalize_key_owner,
 )
 from ph_stocks_advisor.infra.repository_mappers import (
     row_to_credential,
@@ -37,6 +40,8 @@ from ph_stocks_advisor.infra.repository_mappers import (
     row_to_portfolio_report,
     row_to_report,
     row_to_user,
+    row_to_user_llm_key,
+    row_to_user_llm_preference,
 )
 from ph_stocks_advisor.infra.repository_schema import initialize_postgres_schema
 
@@ -287,13 +292,14 @@ class PostgresReportRepository(AbstractReportRepository):
     # ------------------------------------------------------------------
 
     def save_user(self, user: UserRecord) -> None:
+        tid_val = (user.tid or "").strip() or None
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO users (oid, name, email, provider, user_type, created_at, last_login_at,
-                                       disclaimer_version, disclaimer_accepted_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                       disclaimer_version, disclaimer_accepted_at, tid)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (oid) DO UPDATE SET
                         name          = EXCLUDED.name,
                         email         = EXCLUDED.email,
@@ -302,7 +308,10 @@ class PostgresReportRepository(AbstractReportRepository):
                         -- Consent is write-once: a later sign-in must never
                         -- erase the record of what the user originally accepted.
                         disclaimer_version     = COALESCE(users.disclaimer_version, EXCLUDED.disclaimer_version),
-                        disclaimer_accepted_at = COALESCE(users.disclaimer_accepted_at, EXCLUDED.disclaimer_accepted_at)
+                        disclaimer_accepted_at = COALESCE(
+                            users.disclaimer_accepted_at, EXCLUDED.disclaimer_accepted_at
+                        ),
+                        tid                    = COALESCE(users.tid, EXCLUDED.tid)
                     """,
                     (
                         user.oid,
@@ -314,6 +323,7 @@ class PostgresReportRepository(AbstractReportRepository):
                         user.last_login_at or datetime.now(tz=UTC),
                         user.disclaimer_version,
                         user.disclaimer_accepted_at,
+                        tid_val,
                     ),
                 )
             conn.commit()
@@ -509,3 +519,166 @@ class PostgresReportRepository(AbstractReportRepository):
                 )
                 row = cur.fetchone()
             return row_to_portfolio_report(row) if row is not None else None
+
+    # ------------------------------------------------------------------
+    # Per-user LLM API keys & provider preferences (BYOK)
+    # ------------------------------------------------------------------
+
+    def save_user_llm_key(self, record: UserLlmKeyRecord, *, activate: bool = False) -> None:
+        owner = normalize_key_owner(record.user_id)
+        provider = record.provider.strip().lower()
+        if not owner or not provider or not (record.encrypted_key or "").strip():
+            raise ValueError("user_id, provider, and encrypted_key must not be empty.")
+        updated = record.updated_at or datetime.now(tz=UTC)
+        with self._conn() as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO user_llm_keys (user_id, provider, encrypted_key, key_hint, updated_at)
+                        VALUES (%s, %s, %s, %s, %s)
+                        ON CONFLICT (user_id, provider) DO UPDATE SET
+                            encrypted_key = EXCLUDED.encrypted_key,
+                            key_hint      = EXCLUDED.key_hint,
+                            updated_at    = EXCLUDED.updated_at
+                        """,
+                        (owner, provider, record.encrypted_key, record.key_hint, updated),
+                    )
+                    if activate:
+                        cur.execute(
+                            """
+                            INSERT INTO user_llm_preferences (user_id, active_provider, updated_at)
+                            VALUES (%s, %s, %s)
+                            ON CONFLICT (user_id) DO UPDATE SET
+                                active_provider = EXCLUDED.active_provider,
+                                updated_at      = EXCLUDED.updated_at
+                            """,
+                            (owner, provider, updated),
+                        )
+                conn.commit()
+            except Exception:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+                raise
+
+    def get_user_llm_key(self, user_id: str, provider: str) -> UserLlmKeyRecord | None:
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute(
+                    "SELECT * FROM user_llm_keys WHERE user_id = %s AND provider = %s",
+                    (normalize_key_owner(user_id), (provider or "").strip().lower()),
+                )
+                row = cur.fetchone()
+            return row_to_user_llm_key(row) if row is not None else None
+
+    def list_user_llm_keys(self, user_id: str) -> list[UserLlmKeyRecord]:
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute(
+                    "SELECT * FROM user_llm_keys WHERE user_id = %s ORDER BY provider",
+                    (normalize_key_owner(user_id),),
+                )
+                rows = cur.fetchall()
+            return [row_to_user_llm_key(r) for r in rows]
+
+    def delete_user_llm_key(self, user_id: str, provider: str) -> None:
+        owner = normalize_key_owner(user_id)
+        norm_provider = (provider or "").strip().lower()
+        updated = datetime.now(tz=UTC)
+        with self._conn() as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "DELETE FROM user_llm_keys WHERE user_id = %s AND provider = %s",
+                        (owner, norm_provider),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE user_llm_preferences
+                        SET active_provider = NULL, updated_at = %s
+                        WHERE user_id = %s AND active_provider = %s
+                        """,
+                        (updated, owner, norm_provider),
+                    )
+                conn.commit()
+            except Exception:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+                raise
+
+    def get_user_llm_preference(self, user_id: str) -> UserLlmPreferenceRecord | None:
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute(
+                    "SELECT * FROM user_llm_preferences WHERE user_id = %s",
+                    (normalize_key_owner(user_id),),
+                )
+                row = cur.fetchone()
+            return row_to_user_llm_preference(row) if row is not None else None
+
+    def save_user_llm_preference(self, pref: UserLlmPreferenceRecord, *, require_key: bool = False) -> bool:
+        owner = normalize_key_owner(pref.user_id)
+        if not owner:
+            raise ValueError("user_id must not be empty.")
+        active = (pref.active_provider or "").strip().lower() or None
+        updated = pref.updated_at or datetime.now(tz=UTC)
+        with self._conn() as conn:
+            try:
+                with conn.cursor() as cur:
+                    if active is not None and require_key:
+                        cur.execute(
+                            """
+                            SELECT 1 FROM user_llm_keys
+                            WHERE user_id = %s AND provider = %s
+                              AND btrim(
+                                  encrypted_key,
+                                  ' ' || chr(9) || chr(10) || chr(13) || chr(11) || chr(12)
+                              ) <> ''
+                            FOR SHARE
+                            """,
+                            (owner, active),
+                        )
+                        if cur.fetchone() is None:
+                            conn.rollback()
+                            return False
+                    cur.execute(
+                        """
+                        INSERT INTO user_llm_preferences (user_id, active_provider, updated_at)
+                        VALUES (%s, %s, %s)
+                        ON CONFLICT (user_id) DO UPDATE SET
+                            active_provider = EXCLUDED.active_provider,
+                            updated_at      = EXCLUDED.updated_at
+                        """,
+                        (owner, active, updated),
+                    )
+                conn.commit()
+                return True
+            except Exception:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+                raise
+
+    def get_active_user_llm_provider(self, user_id: str) -> str | None:
+        owner = normalize_key_owner(user_id)
+        if not owner:
+            return None
+        with self._conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT p.active_provider
+                    FROM user_llm_preferences p
+                    INNER JOIN user_llm_keys k
+                        ON k.user_id = p.user_id AND k.provider = p.active_provider
+                    WHERE p.user_id = %s AND p.active_provider IS NOT NULL
+                      AND btrim(
+                          k.encrypted_key,
+                          ' ' || chr(9) || chr(10) || chr(13) || chr(11) || chr(12)
+                      ) <> ''
+                    """,
+                    (owner,),
+                )
+                row = cur.fetchone()
+            if row is None or not row["active_provider"]:
+                return None
+            return str(row["active_provider"])

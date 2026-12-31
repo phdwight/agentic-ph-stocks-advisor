@@ -42,6 +42,7 @@ class UserRecord:
         user_type: int = UserType.NORMAL,
         disclaimer_version: str | None = None,
         disclaimer_accepted_at: datetime | None = None,
+        tid: str | None = None,
     ) -> None:
         self.oid = oid
         self.name = name
@@ -55,6 +56,9 @@ class UserRecord:
         # accounts created before consent was recorded.
         self.disclaimer_version = disclaimer_version
         self.disclaimer_accepted_at = disclaimer_accepted_at
+        # Microsoft Entra ID tenant identifier (``tid`` claim) so passkey
+        # logins keep the exact same ``oid:ms:<tid>:<oid>`` BYOK owner key.
+        self.tid = tid
 
     @property
     def is_elevated(self) -> bool:
@@ -227,6 +231,53 @@ class ReportRecord:
         )
 
 
+def normalize_key_owner(owner: str) -> str:
+    """Normalize a BYOK owner identifier (lowercases emails, keeps ``oid:`` ID case)."""
+    cleaned = (owner or "").strip()
+    if cleaned[:4].lower() == "oid:":
+        return f"oid:{cleaned[4:]}"
+    return cleaned.lower()
+
+
+class UserLlmKeyRecord:
+    """An encrypted customer-provided LLM API key stored per account/provider."""
+
+    def __init__(
+        self,
+        user_id: str,
+        provider: str,
+        encrypted_key: str,
+        key_hint: str = "",
+        updated_at: datetime | None = None,
+    ) -> None:
+        self.user_id = normalize_key_owner(user_id)
+        self.provider = (provider or "").strip().lower()
+        self.encrypted_key = encrypted_key
+        self.key_hint = key_hint
+        self.updated_at = updated_at or datetime.now(tz=UTC)
+
+    def __repr__(self) -> str:
+        return f"UserLlmKeyRecord(user_id={self.user_id!r}, provider={self.provider!r}, key_hint={self.key_hint!r})"
+
+
+class UserLlmPreferenceRecord:
+    """A user's active BYOK provider selection (``None`` means App Default)."""
+
+    def __init__(
+        self,
+        user_id: str,
+        active_provider: str | None = None,
+        updated_at: datetime | None = None,
+    ) -> None:
+        self.user_id = normalize_key_owner(user_id)
+        norm = (active_provider or "").strip().lower()
+        self.active_provider: str | None = norm or None
+        self.updated_at = updated_at or datetime.now(tz=UTC)
+
+    def __repr__(self) -> str:
+        return f"UserLlmPreferenceRecord(user_id={self.user_id!r}, active_provider={self.active_provider!r})"
+
+
 @runtime_checkable
 class ReportStore(Protocol):
     """Persistence contract for equity reports and per-user symbol history."""
@@ -280,6 +331,19 @@ class PortfolioStore(Protocol):
         user_id: str,
         symbol: str,
     ) -> PortfolioReportRecord | None: ...
+
+
+@runtime_checkable
+class UserApiKeyStore(Protocol):
+    """Persistence contract for encrypted per-user LLM API keys and preferences."""
+
+    def save_user_llm_key(self, record: UserLlmKeyRecord, *, activate: bool = False) -> None: ...
+    def get_user_llm_key(self, user_id: str, provider: str) -> UserLlmKeyRecord | None: ...
+    def list_user_llm_keys(self, user_id: str) -> list[UserLlmKeyRecord]: ...
+    def delete_user_llm_key(self, user_id: str, provider: str) -> None: ...
+    def get_user_llm_preference(self, user_id: str) -> UserLlmPreferenceRecord | None: ...
+    def save_user_llm_preference(self, pref: UserLlmPreferenceRecord, *, require_key: bool = False) -> bool: ...
+    def get_active_user_llm_provider(self, user_id: str) -> str | None: ...
 
 
 class AbstractReportRepository(abc.ABC):
@@ -420,6 +484,47 @@ class AbstractReportRepository(abc.ABC):
         symbol: str,
     ) -> PortfolioReportRecord | None:
         """Return the latest portfolio report for a user + symbol."""
+
+    # ------------------------------------------------------------------
+    # Per-user LLM API keys & provider preferences (BYOK)
+    # ------------------------------------------------------------------
+
+    @abc.abstractmethod
+    def save_user_llm_key(self, record: UserLlmKeyRecord, *, activate: bool = False) -> None:
+        """Insert or update an encrypted LLM API key for ``(user_id, provider)``.
+
+        When *activate* is ``True``, sets ``active_provider`` to
+        ``record.provider`` in the same transaction.
+        """
+
+    @abc.abstractmethod
+    def get_user_llm_key(self, user_id: str, provider: str) -> UserLlmKeyRecord | None:
+        """Retrieve a user's encrypted LLM API key for *provider*, or ``None``."""
+
+    @abc.abstractmethod
+    def list_user_llm_keys(self, user_id: str) -> list[UserLlmKeyRecord]:
+        """Return all stored LLM API key records for *user_id*."""
+
+    @abc.abstractmethod
+    def delete_user_llm_key(self, user_id: str, provider: str) -> None:
+        """Remove a user's stored LLM API key for *provider* and clear matching active preference atomically."""
+
+    @abc.abstractmethod
+    def get_user_llm_preference(self, user_id: str) -> UserLlmPreferenceRecord | None:
+        """Retrieve a user's active BYOK provider preference, or ``None``."""
+
+    @abc.abstractmethod
+    def save_user_llm_preference(self, pref: UserLlmPreferenceRecord, *, require_key: bool = False) -> bool:
+        """Insert or update a user's active BYOK provider preference.
+
+        When *require_key* is ``True`` and ``pref.active_provider`` is not
+        ``None``, atomically verifies a stored key exists for that provider;
+        returns ``False`` without modifying the preference if absent.
+        """
+
+    @abc.abstractmethod
+    def get_active_user_llm_provider(self, user_id: str) -> str | None:
+        """Return the user's active BYOK provider if backed by a non-empty key, without reading ciphertext."""
 
     @abc.abstractmethod
     def close(self) -> None:

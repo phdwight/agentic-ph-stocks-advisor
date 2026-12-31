@@ -97,6 +97,25 @@ CREATE TABLE IF NOT EXISTS portfolio_reports (
 );
 """
 
+_SQLITE_USER_LLM_KEYS_SQL = """
+CREATE TABLE IF NOT EXISTS user_llm_keys (
+    user_id       TEXT NOT NULL,
+    provider      TEXT NOT NULL,
+    encrypted_key TEXT NOT NULL,
+    key_hint      TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (user_id, provider)
+);
+"""
+
+_SQLITE_USER_LLM_PREFS_SQL = """
+CREATE TABLE IF NOT EXISTS user_llm_preferences (
+    user_id         TEXT PRIMARY KEY,
+    active_provider TEXT,
+    updated_at      TEXT NOT NULL
+);
+"""
+
 
 def initialize_sqlite_schema(conn: sqlite3.Connection) -> None:
     """Create tables/indexes and run idempotent column migrations on SQLite."""
@@ -108,6 +127,8 @@ def initialize_sqlite_schema(conn: sqlite3.Connection) -> None:
     conn.execute(_SQLITE_WEBAUTHN_INDEX_SQL)
     conn.execute(_SQLITE_HOLDINGS_SQL)
     conn.execute(_SQLITE_PORTFOLIO_REPORTS_SQL)
+    conn.execute(_SQLITE_USER_LLM_KEYS_SQL)
+    conn.execute(_SQLITE_USER_LLM_PREFS_SQL)
 
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(reports)")}
     if "score" not in cols:
@@ -122,6 +143,8 @@ def initialize_sqlite_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN disclaimer_version TEXT")
     if "disclaimer_accepted_at" not in ucols:
         conn.execute("ALTER TABLE users ADD COLUMN disclaimer_accepted_at TEXT")
+    if "tid" not in ucols:
+        conn.execute("ALTER TABLE users ADD COLUMN tid TEXT")
     conn.commit()
 
 
@@ -201,7 +224,8 @@ _PG_MIGRATIONS_SQL = [
     """
     ALTER TABLE users
         ADD COLUMN IF NOT EXISTS disclaimer_version VARCHAR(32),
-        ADD COLUMN IF NOT EXISTS disclaimer_accepted_at TIMESTAMPTZ;
+        ADD COLUMN IF NOT EXISTS disclaimer_accepted_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS tid VARCHAR(128);
     """,
     """
     CREATE TABLE IF NOT EXISTS holdings (
@@ -240,6 +264,23 @@ _PG_MIGRATIONS_SQL = [
     """
     ALTER TABLE reports
         ADD COLUMN IF NOT EXISTS warnings TEXT NOT NULL DEFAULT '[]';
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_llm_keys (
+        user_id       VARCHAR(320) NOT NULL,
+        provider      VARCHAR(32)  NOT NULL,
+        encrypted_key TEXT         NOT NULL,
+        key_hint      VARCHAR(32)  NOT NULL DEFAULT '',
+        updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, provider)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_llm_preferences (
+        user_id         VARCHAR(320) PRIMARY KEY,
+        active_provider VARCHAR(32),
+        updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+    );
     """,
 ]
 

@@ -288,6 +288,10 @@ def callback():
         "provider": "microsoft",
         "user_type": 0,
     }
+    raw_tid = id_claims.get("tid")
+    tid = raw_tid.strip() or None if isinstance(raw_tid, str) else None
+    if tid:
+        user_dict["tid"] = tid
 
     # Persist user in the database (upsert).
     try:
@@ -298,6 +302,7 @@ def callback():
                 name=user_dict["name"],
                 email=user_dict["email"],
                 provider="microsoft",
+                tid=tid,
             )
         )
         # Read back user_type from DB (may have been set to elevated
@@ -418,7 +423,7 @@ def google_callback():
         "user_type": 0,
     }
     if "email_verified" in userinfo:
-        user_dict["email_verified"] = bool(userinfo.get("email_verified"))
+        user_dict["email_verified"] = userinfo.get("email_verified") is True
 
     # Persist user in the database (upsert).
     try:

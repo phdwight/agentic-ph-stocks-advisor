@@ -33,6 +33,7 @@ from ph_stocks_advisor.export.formatter import (
 )
 from ph_stocks_advisor.infra.config import build_structured_llm, get_settings, get_today
 from ph_stocks_advisor.infra.llm_errors import friendly_llm_error
+from ph_stocks_advisor.infra.user_keys import exception_contains_api_key, redact_api_keys
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +207,7 @@ class ConsolidatorAgent:
             logger.warning(
                 "Structured output unsupported for %s (%s); falling back to regex verdict extraction.",
                 sym_label,
-                exc,
+                redact_api_keys(str(exc)),
             )
 
         # 2. Structured invocation: never mask runtime parse errors or None
@@ -222,8 +223,8 @@ class ConsolidatorAgent:
                     "Structured consolidation failed for %s (%s: %s) — falling back to unstructured output.",
                     sym_label,
                     type(exc).__name__,
-                    exc,
-                    exc_info=True,
+                    redact_api_keys(str(exc)),
+                    exc_info=(not exception_contains_api_key(exc)),
                 )
                 issues.append(
                     "Structured consolidation failed (possible model output truncation); "

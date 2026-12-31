@@ -42,6 +42,7 @@ class PortfolioAgent:
         sentiment_context: str = "",
         user_id: str | None = None,
         session_id: str | None = None,
+        byok_provider: str | None = None,
     ) -> str:
         """Generate the portfolio-aware analysis text.
 
@@ -60,6 +61,9 @@ class PortfolioAgent:
         sentiment_context : str
             Global events / macro-sentiment analysis text to provide
             broader market context for the advisory.
+        byok_provider : str | None
+            Active customer BYOK provider (``"openai"`` / ``"anthropic"``)
+            when running on a customer-supplied API key.
 
         Returns
         -------
@@ -84,16 +88,23 @@ class PortfolioAgent:
             sentiment_context=sentiment_context or "No global events context available.",
         )
 
+        trace_tags = ["portfolio-analysis", "ph-stocks-advisor"]
+        trace_metadata: dict[str, object] = {
+            "symbol": symbol,
+            "shares": shares,
+            "avg_cost": avg_cost,
+        }
+        if byok_provider:
+            trace_tags.extend(["byok", f"byok:{byok_provider}"])
+            trace_metadata["byok"] = True
+            trace_metadata["llm_provider"] = byok_provider
+
         invoke_config: RunnableConfig = build_langfuse_config(  # type: ignore[assignment]
             run_name="portfolio-analysis",
             user_id=user_id,
             session_id=session_id,
-            tags=["portfolio-analysis", "ph-stocks-advisor"],
-            metadata={
-                "symbol": symbol,
-                "shares": shares,
-                "avg_cost": avg_cost,
-            },
+            tags=trace_tags,
+            metadata=trace_metadata,
         )
         response = self._llm.invoke(
             [HumanMessage(content=prompt)],

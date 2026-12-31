@@ -9,11 +9,12 @@ class attributes so they can be changed via ``.env`` without touching code.
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as dt
 import os
 import re as _re
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -39,6 +40,9 @@ def _env(name: str, *fallbacks: str) -> str:
         if val:
             return val
     return fallbacks[-1] if fallbacks else ""
+
+
+DEFAULT_FLASK_SECRET_KEY = "ph-stocks-advisor-change-me-in-production"
 
 
 class Settings:
@@ -72,6 +76,10 @@ class Settings:
 
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
+    api_key_encryption_key: str = _env("API_KEY_ENCRYPTION_KEY", "")
+    # When True (via Settings.with_user_llm), _resolve_spec forces every agent
+    # onto llm_provider regardless of server-level provider prefixes in AGENT_LLM_SPECS.
+    force_llm_provider: bool = False
 
     # Six model IDs. The OpenAI tiers fall back to the legacy OPENAI_MODEL /
     # OPENAI_MINI_MODEL vars so existing deployments keep their pinned models.
@@ -142,7 +150,7 @@ class Settings:
     entra_client_secret: str = os.getenv("ENTRA_CLIENT_SECRET", "")
     entra_tenant_id: str = os.getenv("ENTRA_TENANT_ID", "common")
     entra_redirect_path: str = os.getenv("ENTRA_REDIRECT_PATH", "/auth/callback")
-    flask_secret_key: str = os.getenv("FLASK_SECRET_KEY", "ph-stocks-advisor-change-me-in-production")
+    flask_secret_key: str = os.getenv("FLASK_SECRET_KEY", DEFAULT_FLASK_SECRET_KEY)
 
     @property
     def entra_authority(self) -> str:
@@ -217,6 +225,27 @@ class Settings:
     # Base URL used to build absolute links in emails (report pages). Falls back
     # to the WebAuthn origin, which already names the public https origin in prod.
     app_base_url: str = _env("APP_BASE_URL", "WEBAUTHN_ORIGIN", "http://localhost:5180")
+
+    def with_user_llm(self, provider: str, api_key: str) -> Settings:
+        """Return a shallow clone of these settings pinned to a customer's key.
+
+        Never mutates the global ``get_settings()`` singleton. Forces all
+        agents onto *provider* regardless of server-level provider prefixes in
+        ``AGENT_LLM_SPECS``, and blanks out the other provider's key so the
+        app's own key is never used by accident.
+        """
+        norm_provider = (provider or "").strip().lower()
+        if norm_provider not in _LLM_PROVIDERS:
+            raise ValueError(f"Unknown LLM provider {norm_provider!r} (expected one of {_LLM_PROVIDERS})")
+        cleaned_key = (api_key or "").strip()
+        if not cleaned_key:
+            raise ValueError("Customer API key must not be empty.")
+        clone = copy.copy(self)
+        clone.llm_provider = norm_provider
+        clone.openai_api_key = cleaned_key if norm_provider == "openai" else ""
+        clone.anthropic_api_key = cleaned_key if norm_provider == "anthropic" else ""
+        clone.force_llm_provider = True
+        return clone
 
 
 @lru_cache(maxsize=1)
@@ -322,13 +351,17 @@ AGENT_LLM_SPECS: dict[str, str] = {
 def _resolve_spec(spec: str, settings: Settings) -> tuple[str, str]:
     """Parse a ``[provider:]tier`` spec into ``(provider, tier)``.
 
-    A bare tier inherits ``settings.llm_provider``. Raises ``ValueError`` on an
+    A bare tier inherits ``settings.llm_provider``. When
+    ``settings.force_llm_provider`` is ``True`` (customer BYOK), any
+    server-level provider prefix in *spec* is ignored and
+    ``settings.llm_provider`` is used instead. Raises ``ValueError`` on an
     unknown provider or tier so a typo fails fast instead of silently picking a
     wrong model.
     """
     raw = (spec or "").strip().lower()
     if ":" in raw:
-        provider, tier = raw.split(":", 1)
+        spec_provider, tier = raw.split(":", 1)
+        provider = settings.llm_provider if getattr(settings, "force_llm_provider", False) else spec_provider
     else:
         provider, tier = settings.llm_provider, raw
     if provider not in _LLM_PROVIDERS:
@@ -348,6 +381,7 @@ def build_chat_model(spec: str, settings: Settings | None = None) -> BaseChatMod
     s = settings or get_settings()
     provider, tier = _resolve_spec(spec, s)
 
+    force_official = bool(getattr(s, "force_llm_provider", False))
     if provider == "openai":
         if not s.openai_api_key:
             raise ValueError("OPENAI_API_KEY is required for an OpenAI LLM spec but is not set.")
@@ -355,9 +389,31 @@ def build_chat_model(spec: str, settings: Settings | None = None) -> BaseChatMod
         # Send ``temperature`` only when explicitly enabled — the gpt-6
         # generation / o-series models reject a caller-set value with a 400
         # ("temperature does not support X; only the default (1)").
+        openai_kwargs: dict[str, Any] = {"model": model, "api_key": s.openai_api_key}
         if s.openai_send_temperature:
-            return ChatOpenAI(model=model, temperature=s.llm_temperature, api_key=s.openai_api_key)  # type: ignore[arg-type]
-        return ChatOpenAI(model=model, api_key=s.openai_api_key)  # type: ignore[arg-type]
+            openai_kwargs["temperature"] = s.llm_temperature
+        if force_official:
+            openai_kwargs["base_url"] = "https://api.openai.com/v1"
+            openai_kwargs["openai_proxy"] = None
+        chat = ChatOpenAI(**openai_kwargs)
+        if force_official:
+            chat.openai_organization = None
+            for sdk_client in (chat.root_client, chat.root_async_client):
+                if sdk_client is not None:
+                    sdk_client.organization = None
+                    sdk_client.project = None
+                    # Clear env-injected OPENAI_CUSTOM_HEADERS (which can override
+                    # Authorization/Organization/Project), ambient auth markers,
+                    # and server admin/webhook credentials on BYOK clients.
+                    if hasattr(sdk_client, "_custom_headers"):
+                        sdk_client._custom_headers = {}
+                    if hasattr(sdk_client, "_ambient_authorizations"):
+                        sdk_client._ambient_authorizations = frozenset()
+                    if hasattr(sdk_client, "admin_api_key"):
+                        sdk_client.admin_api_key = None
+                    if hasattr(sdk_client, "webhook_secret"):
+                        sdk_client.webhook_secret = None
+        return chat
 
     # anthropic
     if not s.anthropic_api_key:
@@ -369,7 +425,25 @@ def build_chat_model(spec: str, settings: Settings | None = None) -> BaseChatMod
     ]
     # Deliberately omit ``temperature``: current Claude models (Opus 4.8,
     # Sonnet 5, …) reject a caller-set temperature with a 400.
-    return ChatAnthropic(model=model, max_tokens=s.llm_max_tokens, api_key=s.anthropic_api_key)  # type: ignore[call-arg]
+    anthropic_kwargs: dict[str, Any] = {
+        "model": model,
+        "max_tokens": s.llm_max_tokens,
+        "api_key": s.anthropic_api_key,
+    }
+    if force_official:
+        anthropic_kwargs["base_url"] = "https://api.anthropic.com"
+        anthropic_kwargs["anthropic_proxy"] = None
+    chat = ChatAnthropic(**anthropic_kwargs)
+    if force_official:
+        # Replace SDK _custom_headers wholesale so no env-injected
+        # ANTHROPIC_CUSTOM_HEADERS (including malformed separators or
+        # differently-cased names) can leak onto BYOK customer requests.
+        default_headers = dict(chat._client_params.get("default_headers") or {})
+        for sdk_client in (chat._client, chat._async_client):
+            sdk_client._custom_headers = dict(default_headers)
+            if hasattr(sdk_client, "webhook_key"):
+                sdk_client.webhook_key = None
+    return chat
 
 
 def build_structured_llm(llm: BaseChatModel, schema: type) -> Runnable:

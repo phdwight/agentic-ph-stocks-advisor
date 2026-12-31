@@ -25,6 +25,7 @@ from ph_stocks_advisor.web.runtime import (
     clear_base_inflight_by_task,
     get_base_inflight,
     get_portfolio_inflight,
+    inflight_scope_for_analysis,
     register_base_inflight_task,
 )
 
@@ -219,11 +220,34 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
                 }
             ), 425
 
-        # Claim the in-flight dedup lock atomically.
+        # Check whether the signed-in user has an active BYOK API key before
+        # claiming an inflight lock so private-key runs stay isolated from
+        # App Default and from other users' runs.
+        owner_id: str | None = None
+        active_byok_provider: str | None = None
+        if user is not None:
+            from ph_stocks_advisor.infra.user_keys import get_active_user_llm_provider, user_key_owner
+
+            owner_id = user_key_owner(user)
+            try:
+                active_byok_provider = get_active_user_llm_provider(repo, owner_id)
+            except Exception:
+                logger.exception("Could not check active BYOK provider for %s", owner_id)
+                return (
+                    jsonify({"error": "Could not load your AI provider settings right now. Please try again shortly."}),
+                    503,
+                )
+
+        # Claim the in-flight dedup lock atomically (scoped for BYOK runs).
         r = deps.get_redis()
         my_task_id = str(uuid.uuid4())
-        if not claim_base_inflight(r, symbol, my_task_id):
-            existing_task_id = get_base_inflight(r, symbol)
+        inflight_scope = inflight_scope_for_analysis(
+            symbol,
+            key_owner=owner_id if active_byok_provider is not None else None,
+            expected_provider=active_byok_provider,
+        )
+        if not claim_base_inflight(r, inflight_scope, my_task_id):
+            existing_task_id = get_base_inflight(r, inflight_scope)
             if existing_task_id:
                 logger.info(
                     "In-flight analysis found for %s (task %s), joining.",
@@ -244,12 +268,13 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
                 return jsonify({"status": "cached", "symbol": symbol, "report_id": finished.id})
             return jsonify({"error": f"{symbol} just finished processing — please try again."}), 409
 
-        # Per-user daily rate limit (elevated users are exempt).
+        # Per-user daily rate limit (elevated and BYOK users are exempt).
         user_id = (user or {}).get("email", "anonymous")
-        if not is_elevated:
+        bypass_quota = is_elevated or (active_byok_provider is not None)
+        if not bypass_quota:
             allowed, count = deps.reserve_quota(r, user_id, settings.daily_analysis_limit)
             if not allowed:
-                clear_base_inflight(r, symbol)
+                clear_base_inflight(r, inflight_scope)
                 if refresh_stale and record is not None:
                     logger.info(
                         "User %s at daily analysis limit (%d/%d); serving stale report for %s.",
@@ -283,15 +308,20 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
                     }
                 ), 429
 
+        task_kwargs: dict[str, object] = {"user_id": user_id}
+        if active_byok_provider is not None and owner_id:
+            task_kwargs["key_owner"] = owner_id
+            task_kwargs["expected_provider"] = active_byok_provider
+
         try:
-            analyse_stock.apply_async(args=[symbol], kwargs={"user_id": user_id}, task_id=my_task_id)
+            analyse_stock.apply_async(args=[symbol], kwargs=task_kwargs, task_id=my_task_id)
         except Exception:
-            clear_base_inflight(r, symbol)
-            if not is_elevated:
+            clear_base_inflight(r, inflight_scope)
+            if not bypass_quota:
                 deps.release_quota(r, user_id)
             raise
 
-        register_base_inflight_task(r, symbol, my_task_id)
+        register_base_inflight_task(r, inflight_scope, my_task_id)
         _track_user_symbol(deps, user, symbol)
 
         started_payload: dict[str, object] = {
@@ -301,6 +331,8 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
         }
         if had_stale_report:
             started_payload["stale_refresh"] = True
+        if active_byok_provider is not None:
+            started_payload["llm_provider"] = active_byok_provider
         return jsonify(started_payload)
 
     @app.route("/status/<task_id>")
@@ -488,9 +520,13 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
         quota_exhausted_stale = False
         if (not is_cached) and (not market_open_stale) and user is not None and not is_elevated:
             try:
-                uid = user.get("email", "anonymous")
-                remaining = deps.get_remaining_quota(deps.get_redis(), uid, settings.daily_analysis_limit)
-                quota_exhausted_stale = remaining == 0
+                from ph_stocks_advisor.infra.user_keys import get_active_user_llm_provider, user_key_owner
+
+                active_byok = get_active_user_llm_provider(repo, user_key_owner(user))
+                if active_byok is None:
+                    uid = user.get("email", "anonymous")
+                    remaining = deps.get_remaining_quota(deps.get_redis(), uid, settings.daily_analysis_limit)
+                    quota_exhausted_stale = remaining == 0
             except Exception:
                 logger.debug("Could not check rate-limit status for stale note on %s", clean_symbol)
 

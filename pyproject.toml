@@ -27,6 +27,7 @@ dependencies = [
     "sqlite-vec>=0.1.9",
     "mcp>=2.3",
     "langfuse>=5.2",
+    "cryptography>=44.0",
 ]
 
 [project.optional-dependencies]

@@ -93,6 +93,7 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      API_KEY_ENCRYPTION_KEY: ${API_KEY_ENCRYPTION_KEY:-}
       LLM_TEMPERATURE: ${LLM_TEMPERATURE:-}
       LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-}
       # Per-provider tier model IDs (empty → code defaults; OpenAI tiers also
