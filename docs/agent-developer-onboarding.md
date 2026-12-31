@@ -62,13 +62,13 @@ Three design commitments shape almost every module:
                                     ▼                              │
                              ┌─────────────────────────────────────┴───┐
                              │           MCP server (mcp)              │
-                             │  ph_stocks_mcp.server — FastMCP over    │
-                             │  streamable HTTP; the ONLY data path    │
+                             │  ph_stocks_mcp.server — MCPServer over  │
+                             │  streamable HTTP; the agents' data path │
                              └──────┬──────────┬──────────┬────────────┘
                                     ▼          ▼          ▼
-                              DragonFi     PSE EDGE   TradingView / Tavily
-                              (primary)   (fallback,   (movement extras /
-                                           OHLCV,       web search)
+                              DragonFi     PSE EDGE   TradingView / BSP / Tavily
+                              (primary)   (fallback,   (movement extras / key
+                                           OHLCV,       rates / web search)
                                            registry)
 ```
 
@@ -81,12 +81,12 @@ without the web UI.
 | Package | Responsibility | Key modules |
 |---|---|---|
 | `ph_stocks_advisor/graph/` | LangGraph orchestration | `workflow.py` — state schema, node factories, `run_analysis()` |
-| `ph_stocks_advisor/agents/` | LLM agents + prompts | `specialists.py` (6 agents), `consolidator.py`, `portfolio.py`, `prompts.py` |
+| `ph_stocks_advisor/agents/` | LLM agents + prompts | `specialists.py` (6 agents), `consolidator.py`, `portfolio.py`, `messages.py`, `prompts.py` |
 | `ph_stocks_advisor/data/` | Data acquisition | `tools.py` (façade), `mcp_client.py`, `models.py` (Pydantic), `services/*`, `clients/*` |
-| `ph_stocks_mcp/` | MCP server | `server.py` — FastMCP tool definitions wrapping the services |
-| `ph_stocks_advisor/infra/` | Cross-cutting infra | `config.py` (Settings + LLM factory), `repository*.py` (persistence), `trading_calendar.py`, `tracing.py` (Langfuse) |
-| `ph_stocks_advisor/web/` | Web app + async plumbing | `app.py` (routes), `tasks.py` (Celery), `progress.py` (SSE), `rate_limit.py`, `auth.py`, `passkey.py`, templates + static JS |
-| `ph_stocks_advisor/export/` | Report rendering/export | `formatter.py` (`parse_sections`), `html.py`, `pdf.py` |
+| `ph_stocks_mcp/` | MCP server | `server.py` — `MCPServer` tool definitions wrapping the services |
+| `ph_stocks_advisor/infra/` | Cross-cutting infra | `config.py` (Settings + LLM factory), `repository*.py` (persistence), `trading_calendar.py`, `user_keys.py` (BYOK), `llm_errors.py`, `email.py`, `tracing.py` (Langfuse) |
+| `ph_stocks_advisor/web/` | Web app + async plumbing | `app.py` (factory, CLI), `analysis_routes.py`, `portfolio_routes.py`, `llm_keys_routes.py`, `meta_routes.py`, `runtime.py` (locks, route dependencies), `tasks.py` (Celery), `progress.py` (SSE), `rate_limit.py`, `auth.py`, `passkey.py`, `session_guard.py`, templates + static JS |
+| `ph_stocks_advisor/export/` | Report rendering/export | `formatter.py` (`parse_sections`, `inspect_report_sections`), `html.py`, `pdf.py` |
 | _(none — back-office)_ | Back-office | Adminer (stock image in docker-compose, no source in this repo) for direct DB access (users, passkeys, reports) |
 
 ### 2.3 How the components communicate
@@ -101,20 +101,24 @@ without the web UI.
   **pub/sub channel** *and* stores a **state snapshot** key. The web SSE endpoint
   (`subscribe_progress`) replays the snapshot to late joiners, then streams live events —
   this is what lets a second browser "join" an in-flight analysis mid-run.
-- **Everything ↔ market data:** all data fetching goes through the **MCP server**. The
+- **Agents ↔ market data:** all of an analysis's data fetching goes through the **MCP server**. The
   façade `data/tools.py` exposes `validate_symbol`, `fetch_stock_price`, `fetch_dividend_info`,
-  `fetch_price_movement`, `fetch_fair_value`, `fetch_controversy_info`, `fetch_sentiment_info`;
-  each dispatches through `data/mcp_client.py` (a synchronous wrapper that owns a background
+  `fetch_price_movement`, `fetch_fair_value`, `fetch_controversy_info`, `fetch_sentiment_info`,
+  `fetch_bsp_rates`; each dispatches through `data/mcp_client.py` (a synchronous wrapper that owns a background
   asyncio session, rebuilds it on transport failure, and translates the server's
   `SymbolNotFoundError:` marker back into a typed exception). There is **no in-process
-  fallback** — an unset `MCP_SERVER_URL` is a hard configuration error.
+  fallback** — an unset `MCP_SERVER_URL` is a hard configuration error. (The one
+  exception is the live price on the report page and in the portfolio task, which call
+  `services/price.py` directly.)
 - **web/worker ↔ database:** through `infra.repository.AbstractReportRepository`, with
   `repository_sqlite.py` and `repository_postgres.py` implementations selected by
   `Settings.db_backend`. Both run **idempotent schema migrations** at `initialize()`.
 - **Coordination state (Redis keys):** `analysis:inflight:<SYMBOL>` (same-ticker dedup lock,
   `SET NX`), `analysis:task:<task_id>` (reverse mapping for cancel),
-  `ratelimit:<user>:<day>` counters (atomic Lua reserve/release in `web/rate_limit.py`),
-  `analysis:progress:*` (SSE snapshots), `portfolio:inflight:<user>:<symbol>`.
+  `ratelimit:analyse:<user>:<day>` counters (atomic Lua reserve/release in
+  `web/rate_limit.py`), `analysis:state:<task_id>` (SSE snapshot) with the
+  `analysis:progress:<task_id>` channel, `portfolio:inflight:<user>:<symbol>` and
+  `portfolio:chain:<task_id>`. The high-level design lists the auth keys too.
 
 ### 2.4 The LLM layer (provider-agnostic, per-agent)
 
@@ -122,7 +126,7 @@ without the web UI.
 
 - `build_chat_model(spec)` turns a **`[provider:]tier`** string (provider ∈
   `openai | anthropic`, tier ∈ `large | medium | small`) into a LangChain `BaseChatModel` —
-  `ChatOpenAI` (with temperature) or `ChatAnthropic` (with `max_tokens`, deliberately **no**
+  `ChatOpenAI` (temperature only when `OPENAI_SEND_TEMPERATURE=true`) or `ChatAnthropic` (with `max_tokens`, deliberately **no**
   temperature: current Claude models reject one). Six env vars
   (`{OPENAI,ANTHROPIC}_MODEL_{LARGE,MEDIUM,SMALL}`) define what each tier means.
 - `AGENT_LLM_SPECS` maps every agent (`price_agent` … `sentiment_agent`, `consolidator`,
@@ -143,7 +147,7 @@ The scenario: an authenticated user types **AREIT** and clicks *Analyse*.
 
 ### Step 0 — Gatekeeping in the web tier
 
-`POST /analyse` lands in the `analyse` route of `ph_stocks_advisor.web.app`:
+`POST /analyse` lands in the `analyse` route of `ph_stocks_advisor/web/analysis_routes.py`:
 
 1. **Identity & guest recent-5 gate:** `auth.get_current_user()` supplies `{oid, email, user_type}`
    (populated at login by `web/passkey.py` or `web/auth.py`), or `None` for unauthenticated
@@ -160,12 +164,14 @@ The scenario: an authenticated user types **AREIT** and clicks *Analyse*.
    "refreshes after close" note.
 3. **Cache check:** `repository.get_latest_by_symbol(symbol)` — a fresh report short-circuits
    to `{"status": "cached", "report_id": ...}`.
-4. **Rate limit:** `rate_limit.reserve(redis, user_id, limit)` atomically reserves a slot in
-   the per-user daily counter (Lua script; elevated users bypass). Denial releases the claim.
-5. **Same-ticker dedup:** the route pre-generates a task id, then attempts
+4. **Same-ticker dedup:** the route pre-generates a task id, then attempts
    `redis.set("analysis:inflight:AREIT", task_id, nx=True, ex=600)`. Losing the claim means
-   another user's run is in flight → respond `{"status": "joined", "task_id": <winner's>}`
-   so this browser streams the winner's progress. Winning the claim proceeds to
+   another run is in flight → respond `{"status": "joined", "task_id": <winner's>}`
+   so this browser streams the winner's progress; joining costs no quota. Runs on a
+   customer's own API key claim a lock scoped to that user and provider instead.
+5. **Rate limit:** the winner then calls `rate_limit.reserve(redis, user_id, limit)`, which
+   atomically takes a slot in the per-user daily counter (Lua script; elevated and BYOK users
+   bypass it). A denial releases the claim. Otherwise the route calls
    `analyse_stock.apply_async(args=[symbol], kwargs={"user_id": ...}, task_id=task_id)` —
    dispatching under the *same* pre-generated id is what makes joining race-free.
 
@@ -184,7 +190,9 @@ try/except/finally:
 
 - calls `graph.workflow.run_analysis(symbol, task_id=..., user_id=...)`;
 - on success saves and publishes (step 5 below);
-- `finally:` calls `_clear_inflight_lock(symbol, task_id)` so the dedup lock never leaks.
+- a failed run gives its quota slot back;
+- `finally:` calls `_clear_inflight_lock(...)`, which deletes the dedup lock only while this
+  task still owns it, so an expired run cannot release its successor's lock.
 
 `run_analysis` builds the graph via `_build_graph_impl`:
 
@@ -206,7 +214,7 @@ try/except/finally:
 ### Step 3 — Validation
 
 `_make_validate_node` publishes `STEP_VALIDATING`, then calls the façade's
-`validate_symbol`. Behind MCP, `dragonfi.validate_pse_symbol` runs a three-source check:
+`validate_symbol`. Behind MCP, `clients/dragonfi.py :: validate_pse_symbol` runs a three-source check:
 
 1. DragonFi's full listing universe (`_fetch_all_stock_codes`, cached only when non-empty —
    an empty result is never pinned);
@@ -225,25 +233,27 @@ For each `AGENT_REGISTRY` entry `(node_name, state_key, agent_class)`,
 `_make_specialist_node` produces a node that:
 
 1. short-circuits if `state["error"]` is set (validation failed);
-2. runs `agent_class(llm).run(symbol)` — e.g. `DividendAgent.run`:
-   - fetches `DividendInfo` via `fetch_dividend_info` (MCP → `services/dividend.py`), which
+2. calls `agent.fetch(symbol)`, then `agent.analyze(symbol, data)` — e.g. for `DividendAgent`:
+   - `fetch` gets `DividendInfo` via `fetch_dividend_info` (MCP → `services/dividend.py`), which
      computes the NI-based `payout_ratio` **and** the cash-based `fcf_payout_ratio`
      (dividends ÷ latest FCF) deterministically, plus PSE EDGE declared-dividend
      announcements;
-   - raises `EmptyAgentDataError` if the payload is genuinely empty
+   - `fetch` raises `EmptyAgentDataError` if the payload is genuinely empty
      (`_is_empty_dividend_info`);
-   - otherwise formats `DIVIDEND_ANALYSIS_PROMPT` with `data.model_dump_json()` and invokes
+   - `analyze` formats `DIVIDEND_ANALYSIS_PROMPT` with `data.model_dump_json()` and invokes
      the LLM for a prose analysis;
-3. on `EmptyAgentDataError` or any exception, **does not abort**: it substitutes
+3. on `EmptyAgentDataError` or a failed fetch, **does not abort**: it substitutes
    `_fallback_analysis(state_key, symbol, transient=...)` — a placeholder whose text starts
-   with `DATA UNAVAILABLE` — and appends the dimension to `data_gaps`;
-4. publishes `STEP_AGENTS` with the agent name so the UI ticks the per-agent progress.
+   with `DATA UNAVAILABLE` — and appends the dimension to `data_gaps`. If only the LLM
+   narration fails, the fetched data is kept. An LLM key or quota error is different: it
+   would hit every agent, so it ends the run with a readable message;
+4. publishes `STEP_AGENTS` with the agent name so the UI shows "Running agents".
 
 The other five specialists follow the same shape with their own service payloads:
 `StockPrice` (with EDGE stockData snapshot fallback), `PriceMovement` (EDGE OHLCV +
 TradingView + candlestick heuristics), `FairValueEstimate` (Graham-number inputs, EDGE
 audited-financials fallback, explicit `is_reit`), `ControversyInfo` (spike detection + news),
-`SentimentInfo` (Tavily global events + BSP policy-rate search + explicit `is_reit`).
+`SentimentInfo` (Tavily global events, official BSP key rates and USD/PHP, BSP news search, sector).
 
 ### Step 5 — Consolidation and scoring
 
@@ -267,8 +277,9 @@ audited-financials fallback, explicit `is_reit`), `ControversyInfo` (spike detec
   settings, renormalised over present dimensions;
 - **derives** the binary verdict from the score (`score >= buy_score_threshold → BUY`),
   overriding the LLM's claim so the meter, band label, and chips can never contradict;
-- falls back to regex verdict extraction (with a fixed 75/25 score) for models without
-  structured output.
+- falls back to regex verdict extraction, with a fixed score of 75 (BUY) or 25 (NOT BUY),
+  when structured output is unsupported or fails;
+- caps the score at 15 and forces NOT BUY for a suspended stock.
 
 The returned `FinalReport` carries symbol, verdict, `score`, the consolidated summary, and
 the six section texts.
@@ -276,15 +287,17 @@ the six section texts.
 ### Step 6 — Persistence and completion
 
 Back in `tasks.analyse_stock`: `ReportRecord.from_final_report(report)` → `repo.save()`,
-`repo.add_user_symbol(user_id, symbol)` (drives the per-user sidebar), then the terminal
+then the terminal
 event `publish_progress(task_id, STEP_SAVING, done=True, verdict=..., score=...,
 report_id=...)`. The
 `finally` block clears the inflight lock. The SSE terminal event reaches every attached
-browser; `app.js` navigates to `/report/<symbol>`.
+browser; `app.js` marks the tracker row complete, with a *View* link to `/report/<symbol>`.
+The requesting user also gets the result by email. (The per-user sidebar entry is written
+earlier, by the web route through `repo.add_user_symbol`.)
 
 ### Step 7 — Rendering
 
-The `report` route in `web/app.py`:
+The `report` route in `web/analysis_routes.py`:
 
 - maps `record.score` through `models.score_band` (80/60/40/20 bounds →
   STRONG BUY / BUY / WAIT / DON'T BUY / AVOID) and positions the meter marker at `score%`;
@@ -300,10 +313,11 @@ The `report` route in `web/app.py`:
 
 ### Secondary flow: portfolio advisory (elevated users)
 
-`POST /api/portfolio-analyse/<symbol>` (in `web/app.py`) requires an elevated user and a
+`POST /api/portfolio-analyse/<symbol>` (in `web/portfolio_routes.py`) requires an elevated user and a
 saved `HoldingRecord`, enforces its own per-day cooldown, and either chains a base analysis
 (`analyse_stock.apply_async(link=[portfolio_task])` with a pre-assigned callback task id) or
-dispatches `portfolio_analyse_stock` directly. `agents/portfolio.py :: PortfolioAgent`
+dispatches `portfolio_analyse_stock` directly. Both locks are claimed before anything is
+queued, so a double click joins the running advisory. `agents/portfolio.py :: PortfolioAgent`
 combines the user's cost basis and P/L with the base report to produce a private
 hold/accumulate/trim advisory, stored via `repo.save_portfolio_report`.
 
@@ -315,9 +329,10 @@ hold/accumulate/trim advisory, stored via `repo.save_portfolio_report`.
 |---|---|---|
 | DragonFi fully down (real incident: HTTP 515 on every endpoint) | Validation, price, valuation, financial trends, and REIT status all fall back to PSE EDGE (registry search, stockData scrape, financial-reports scrape, name/description REIT check). Dividend yield/payout become disclosed gaps. | `clients/dragonfi.py`, `clients/pse_edge.py`, `services/*` |
 | One data dimension empty (e.g. a stock that pays no dividends) | `EmptyAgentDataError` → fallback analysis + `data_gaps`; the score renormalises; the report states the gap. | `graph/workflow.py`, `agents/consolidator.py`, prompts |
-| Every dimension fails (LLM key dead, total outage) | Consolidate node aborts with a clean error; nothing junk is cached. | `_make_consolidate_node` |
+| Every dimension fails (total outage) | Consolidate node aborts with a clean error; nothing junk is cached. | `_make_consolidate_node` |
+| LLM key invalid or out of quota | The first specialist to hit it sets the run-wide error; the user sees a readable message with API keys redacted. | `infra/llm_errors.py`, `graph/workflow.py` |
 | Ambiguous listing status | Tri-state semantics: transient `SymbolValidationUnavailableError` vs definitive `SymbolNotFoundError`; EDGE-no-match alone is never definitive (its autocomplete omits preferred shares). | `validate_pse_symbol` |
-| Duplicate concurrent requests | `SET NX` claim; losers join the winner's SSE stream; failure paths release the claim and the rate-limit slot. | `web/app.py` |
+| Duplicate concurrent requests | `SET NX` claim; losers join the winner's SSE stream; failure paths release the claim and the rate-limit slot. | `web/analysis_routes.py`, `web/runtime.py` |
 | Worker crash mid-run | Inflight lock has a 10-minute TTL; `finally` clears it eagerly. | `web/tasks.py` |
 
 ---
@@ -326,8 +341,15 @@ hold/accumulate/trim advisory, stored via `repo.save_portfolio_report`.
 
 - **New specialist agent:** add a Pydantic payload to `data/models.py`, a service +
   MCP tool, an agent class in `agents/specialists.py`, a prompt, and register one tuple in
-  `AGENT_REGISTRY` — the graph, per-agent LLM specs (add a key to `AGENT_LLM_SPECS`),
-  fallback builders (`_fallback_analysis`), and UI cards pick it up from there.
+  `AGENT_REGISTRY` (this wires the graph) and one key in `AGENT_LLM_SPECS`. Then add the
+  dimension by hand to:
+    - `graph/workflow.py`: `GraphState`, `_DIMENSION_LABELS`, the `_fallback_analysis`
+      builders and the `AdvisorState(...)` call;
+    - `data/models.py`: `AdvisorState`, `ConsolidationResponse` and `FinalReport`;
+    - `agents/consolidator.py`: `_GAP_SCORE_FIELDS`, `_GAP_TITLES`, `_STATE_DIM_KEYS`, `run`
+      and `_weighted_score`, plus `CONSOLIDATION_PROMPT` and a `SCORE_WEIGHT_*` setting;
+    - `export/formatter.py`: `SPECIALIST_DIMENSIONS` and `classify_section_dimension`;
+    - the report's `*_section` database column (`infra/repository*.py`).
 - **New export format:** subclass `export.formatter.OutputFormatter` and register it.
 - **New data source / fallback:** add a client under `data/clients/` and wire it in the
   relevant service; keep tri-state semantics for anything that gates user-visible rejection.

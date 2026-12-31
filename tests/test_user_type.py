@@ -26,6 +26,7 @@ import ph_stocks_advisor.web.tasks as _tasks_mod
 from ph_stocks_advisor.infra.config import _reset_repository
 from ph_stocks_advisor.infra.repository import UserRecord, UserType
 from ph_stocks_advisor.infra.repository_sqlite import SQLiteReportRepository
+from tests.redis_scripts import run_script
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -70,15 +71,8 @@ class FakeRedis:
     def ping(self) -> bool:
         return True
 
-    def eval(self, script: str, numkeys: int, *args) -> list:  # noqa: A003
-        """Emulate the atomic reserve Lua script."""
-        key = args[0]
-        limit = int(args[1])
-        current = int(self._store.get(key, 0))
-        if current >= limit:
-            return [0, current]
-        new = self.incr(key)
-        return [1, new]
+    def eval(self, script: str, numkeys: int, *args):  # noqa: A003
+        return run_script(self, script, numkeys, *args)
 
 
 def _seed_counter(fake_redis: FakeRedis, user_id: str, count: int) -> None:
@@ -302,8 +296,8 @@ class TestUserTypePersistence:
     def test_get_user_by_email_not_found(self, sqlite_repo):
         assert sqlite_repo.get_user_by_email("nobody@test.com") is None
 
-    def test_get_user_by_email_case_exact(self, sqlite_repo):
-        """Email lookup is an exact match (not case-insensitive)."""
+    def test_get_user_by_email_ignores_case_but_prefers_exact_match(self, sqlite_repo):
+        """The sign-in form lower-cases emails that providers store as typed."""
         user = UserRecord(
             oid="oid-21",
             name="Case Test",
@@ -312,9 +306,11 @@ class TestUserTypePersistence:
         )
         sqlite_repo.save_user(user)
 
-        assert sqlite_repo.get_user_by_email("Case@Test.com") is not None
-        # SQLite default collation is case-sensitive for LIKE, but
-        # equality (=) depends on collation; this test documents behaviour.
+        assert sqlite_repo.get_user_by_email("case@test.com").oid == "oid-21"
+
+        sqlite_repo.save_user(UserRecord(oid="oid-22", name="Lower", email="case@test.com", provider="email"))
+        assert sqlite_repo.get_user_by_email("case@test.com").oid == "oid-22"
+        assert sqlite_repo.get_user_by_email("Case@Test.com").oid == "oid-21"
 
 
 # ---------------------------------------------------------------------------

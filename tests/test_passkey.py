@@ -143,13 +143,16 @@ def mail(monkeypatch) -> RecordingSender:
 def _request_code(client, mail: RecordingSender, email: str, hdr: dict[str, str]) -> str:
     """Go through send-code and return the 6-digit code that was emailed.
 
-    Clears the per-session resend cooldown first so tests can request codes
-    back-to-back.
+    Clears the per-session and per-email resend cooldowns first so tests can
+    request codes back-to-back.
     """
     import re
 
+    from ph_stocks_advisor.web.passkey import _SIGNUP_CODE, _release_email_cooldown
+
     with client.session_transaction() as sess:
         sess.pop("pk_vc_sent_at", None)
+    _release_email_cooldown(_SIGNUP_CODE, email.strip().lower())
     resp = client.post(
         "/auth/passkey/register/send-code",
         json={"email": email, "accept_disclaimer": True},
@@ -168,12 +171,11 @@ def _login_code(client, mail: RecordingSender, email: str, hdr: dict[str, str]) 
     emailed ``code``. Clears session and per-email resend cooldowns first."""
     import re
 
-    from ph_stocks_advisor.web.passkey import _LOGIN_CODE_STORE_LOCK, _LOGIN_EMAIL_COOLDOWNS, _email_digest
+    from ph_stocks_advisor.web.passkey import _LOGIN_CODE, _release_email_cooldown
 
     with client.session_transaction() as sess:
         sess.pop("pk_lc_sent_at", None)
-    with _LOGIN_CODE_STORE_LOCK:
-        _LOGIN_EMAIL_COOLDOWNS.pop(_email_digest(email.strip().lower()), None)
+    _release_email_cooldown(_LOGIN_CODE, email.strip().lower())
     resp = client.post("/auth/passkey/login/begin", json={"email": email}, headers=hdr)
     assert resp.status_code == 200, resp.get_json()
     data = resp.get_json()
@@ -1183,3 +1185,136 @@ def test_login_page_shows_the_full_disclaimer_and_consent_box(pk_client):
     body = " ".join(html.lower().split())
     for phrase in ("not financial advice", "at your own risk", "past performance", "as is"):
         assert phrase in body, f"login page is missing disclaimer text: {phrase!r}"
+
+
+def test_signup_code_cooldown_applies_across_sessions(passkey_app, mail):
+    """A fresh session must not be able to mail-bomb an address with sign-up codes."""
+    payload = {"email": "new@example.com", "accept_disclaimer": True}
+    statuses = []
+    for _ in range(2):
+        client = passkey_app.test_client()
+        statuses.append(client.post("/auth/passkey/register/send-code", json=payload, headers=_csrf(client)))
+    assert [r.status_code for r in statuses] == [200, 429]
+    assert len(mail.sent) == 1
+
+
+def test_simultaneous_login_code_requests_send_one_email(passkey_app, monkeypatch):
+    """The cooldown is reserved before the (slow) send, not recorded after it."""
+    responses = []
+
+    class ReentrantSender:
+        sent = 0
+
+        def send(self, **_kwargs) -> None:
+            ReentrantSender.sent += 1
+            if ReentrantSender.sent == 1:  # a second request arrives while the first is sending
+                responses.append(request_code())
+
+    monkeypatch.setattr("ph_stocks_advisor.web.passkey.get_email_sender", ReentrantSender)
+
+    def request_code():
+        client = passkey_app.test_client()
+        return client.post("/auth/passkey/login/send-code", json={"email": "race@example.com"}, headers=_csrf(client))
+
+    responses.append(request_code())
+    assert [r.status_code for r in responses] == [429, 200]
+    assert ReentrantSender.sent == 1
+
+
+@pytest.mark.parametrize("path", ["login/send-code", "register/send-code"])
+def test_failed_send_does_not_start_the_cooldown(passkey_app, mail, monkeypatch, path):
+    from ph_stocks_advisor.infra.email import EmailSendError
+
+    payload = {"email": "retry@example.com", "accept_disclaimer": True}
+    client = passkey_app.test_client()
+    with monkeypatch.context() as broken:
+        failing = type("Failing", (), {"send": lambda self, **_k: (_ for _ in ()).throw(EmailSendError("down"))})
+        broken.setattr("ph_stocks_advisor.web.passkey.get_email_sender", failing)
+        assert client.post(f"/auth/passkey/{path}", json=payload, headers=_csrf(client)).status_code == 502
+    assert client.post(f"/auth/passkey/{path}", json=payload, headers=_csrf(client)).status_code == 200
+
+
+def test_signup_code_cannot_be_brute_forced_by_replaying_the_cookie(pk_client, mail):
+    hdr = _csrf(pk_client)
+    code = _request_code(pk_client, mail, "replay@example.com", hdr)
+    with pk_client.session_transaction() as sess:
+        snapshot = dict(sess)
+    wrong = "000000" if code != "000000" else "111111"
+    payload = {"email": "replay@example.com", "accept_disclaimer": True}
+    for _ in range(5):
+        pk_client.post("/auth/passkey/register/begin", json={**payload, "code": wrong}, headers=hdr)
+        with pk_client.session_transaction() as sess:
+            sess.clear()
+            sess.update(snapshot)  # attacker rewinds the session's attempt counter
+    resp = pk_client.post("/auth/passkey/register/begin", json={**payload, "code": code}, headers=hdr)
+    assert resp.status_code == 400
+
+
+def test_login_finds_accounts_whose_email_was_stored_with_capitals(pk_client):
+    """Google/Entra keep the address as typed; the form lower-cases it."""
+    _seed_user_with_credential("Mixed.Case@Example.com")
+    resp = pk_client.post(
+        "/auth/passkey/login/begin", json={"email": "mixed.case@example.com"}, headers=_csrf(pk_client)
+    )
+    assert resp.status_code == 200
+    assert "challenge" in resp.get_json()
+
+
+@pytest.mark.parametrize("flow", ["login", "signup"])
+def test_parallel_guesses_cannot_exceed_the_attempt_limit(pk_client, mail, monkeypatch, flow):
+    """Requests arriving together all read "0 attempts so far"; the limit must still hold."""
+    from ph_stocks_advisor.web import passkey
+
+    hdr = _csrf(pk_client)
+    email = f"{flow}@example.com"
+    if flow == "login":
+        _seed_user_without_passkey(email)
+        code = _login_code(pk_client, mail, email, hdr)["code"]
+        url, extra = "/auth/passkey/login/verify-code", {}
+    else:
+        code = _request_code(pk_client, mail, email, hdr)
+        url, extra = "/auth/passkey/register/begin", {"accept_disclaimer": True}
+    monkeypatch.setattr(passkey, "_get_login_code_attempts", lambda _token: 0)
+    with pk_client.session_transaction() as sess:
+        snapshot = dict(sess)
+    wrong = "000000" if code != "000000" else "111111"
+    for guess in [wrong] * 5 + [code]:
+        with pk_client.session_transaction() as sess:
+            sess.clear()
+            sess.update(snapshot)
+        resp = pk_client.post(url, json={"email": email, "code": guess, **extra}, headers=hdr)
+        assert resp.status_code == 400
+
+
+def test_correct_signup_code_does_not_use_up_attempts(pk_client, mail):
+    """A dismissed passkey prompt re-runs ``register/begin`` with the same code."""
+    hdr = _csrf(pk_client)
+    payload = {"email": "retry@example.com", "accept_disclaimer": True}
+    payload["code"] = _request_code(pk_client, mail, "retry@example.com", hdr)
+    for _ in range(7):
+        assert pk_client.post("/auth/passkey/register/begin", json=payload, headers=hdr).status_code == 200
+
+
+def test_stale_passkey_prompt_cannot_create_a_second_account(pk_client, mail, monkeypatch):
+    from types import SimpleNamespace
+
+    from ph_stocks_advisor.infra.config import get_repository
+    from ph_stocks_advisor.web import passkey
+
+    hdr = _csrf(pk_client)
+    email = "twice@example.com"
+    code = _request_code(pk_client, mail, email, hdr)
+    payload = {"email": email, "accept_disclaimer": True, "code": code}
+    assert pk_client.post("/auth/passkey/register/begin", json=payload, headers=hdr).status_code == 200
+    _seed_user_without_passkey(email, oid="email:other-device")
+    monkeypatch.setattr(
+        passkey,
+        "verify_registration_response",
+        lambda **_k: SimpleNamespace(credential_id=b"c", credential_public_key=b"k", sign_count=0, aaguid=""),
+    )
+    resp = pk_client.post("/auth/passkey/register/complete", json={}, headers=hdr)
+    assert resp.status_code == 409
+    user = get_repository().get_user_by_email(email)
+    assert user is not None
+    assert user.oid == "email:other-device"
+    assert get_repository().list_webauthn_credentials("email:other-device") == []

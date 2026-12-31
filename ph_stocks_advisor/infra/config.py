@@ -27,22 +27,30 @@ from ph_stocks_advisor.infra.repository import AbstractReportRepository
 load_dotenv()
 
 
+UNSET_PLACEHOLDER = "NOTSET"
+
+
 def _env(name: str, *fallbacks: str) -> str:
-    """Read an env var, treating unset OR empty/whitespace as absent.
+    """Read an env var, treating unset, empty/whitespace or ``NOTSET`` as absent.
 
     Docker Compose forwards allow-listed vars as empty strings when the host
     hasn't set them (``${VAR:-}``), and ``os.getenv`` returns that ``""``
     instead of the default. This walks ``name`` then each fallback and returns
     the first non-empty value (the last fallback is the literal default).
+    ``NOTSET`` is the placeholder the Azure template stores for optional
+    secrets, because a Container App secret cannot be empty.
     """
     for key in (name, *fallbacks[:-1]):
         val = os.getenv(key, "").strip()
-        if val:
+        if val and val != UNSET_PLACEHOLDER:
             return val
     return fallbacks[-1] if fallbacks else ""
 
 
 DEFAULT_FLASK_SECRET_KEY = "ph-stocks-advisor-change-me-in-production"
+# Publicly known values (the code default and the one older ``.env.example``
+# files shipped). Anyone can forge sessions signed with them.
+PLACEHOLDER_FLASK_SECRET_KEYS = frozenset({"", DEFAULT_FLASK_SECRET_KEY, "change-me-to-a-random-secret"})
 
 
 class Settings:
@@ -74,8 +82,8 @@ class Settings:
     # REIT reports inside JSON without mid-response truncation. OpenAI ignores this.
     llm_max_tokens: int = int(_env("LLM_MAX_TOKENS", "8192"))
 
-    openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
-    anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
+    openai_api_key: str = _env("OPENAI_API_KEY", "")
+    anthropic_api_key: str = _env("ANTHROPIC_API_KEY", "")
     api_key_encryption_key: str = _env("API_KEY_ENCRYPTION_KEY", "")
     # When True (via Settings.with_user_llm), _resolve_spec forces every agent
     # onto llm_provider regardless of server-level provider prefixes in AGENT_LLM_SPECS.
@@ -91,75 +99,75 @@ class Settings:
     anthropic_model_small: str = _env("ANTHROPIC_MODEL_SMALL", "claude-haiku-4-5")
 
     # Legacy aliases kept so any external reference still resolves.
-    openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-    openai_mini_model: str = os.getenv("OPENAI_MINI_MODEL", "gpt-4o-mini")
-    temperature: float = float(os.getenv("OPENAI_TEMPERATURE", "0.2"))
+    openai_model: str = _env("OPENAI_MODEL", "gpt-4o-mini")
+    openai_mini_model: str = _env("OPENAI_MINI_MODEL", "gpt-4o-mini")
+    temperature: float = float(_env("OPENAI_TEMPERATURE", "0.2"))
 
     # -- Tavily web search -----------------------------------------------------
-    tavily_api_key: str = os.getenv("TAVILY_API_KEY", "")
-    tavily_max_results: int = int(os.getenv("TAVILY_MAX_RESULTS", "5"))
-    tavily_search_depth: str = os.getenv("TAVILY_SEARCH_DEPTH", "basic")
+    tavily_api_key: str = _env("TAVILY_API_KEY", "")
+    tavily_max_results: int = int(_env("TAVILY_MAX_RESULTS", "5"))
+    tavily_search_depth: str = _env("TAVILY_SEARCH_DEPTH", "basic")
 
     # -- Verdict score (0–100 avoid→buy scale) -----------------------------------
     # The consolidator LLM emits six per-dimension sub-scores; the final
     # score is their weighted average using these env-tunable weights
     # (normalised by their sum, so they need not add to exactly 1).
-    score_weight_price: float = float(os.getenv("SCORE_WEIGHT_PRICE", "0.15"))
-    score_weight_valuation: float = float(os.getenv("SCORE_WEIGHT_VALUATION", "0.25"))
-    score_weight_dividend: float = float(os.getenv("SCORE_WEIGHT_DIVIDEND", "0.15"))
-    score_weight_movement: float = float(os.getenv("SCORE_WEIGHT_MOVEMENT", "0.15"))
-    score_weight_controversy: float = float(os.getenv("SCORE_WEIGHT_CONTROVERSY", "0.15"))
-    score_weight_sentiment: float = float(os.getenv("SCORE_WEIGHT_SENTIMENT", "0.15"))
+    score_weight_price: float = float(_env("SCORE_WEIGHT_PRICE", "0.15"))
+    score_weight_valuation: float = float(_env("SCORE_WEIGHT_VALUATION", "0.25"))
+    score_weight_dividend: float = float(_env("SCORE_WEIGHT_DIVIDEND", "0.15"))
+    score_weight_movement: float = float(_env("SCORE_WEIGHT_MOVEMENT", "0.15"))
+    score_weight_controversy: float = float(_env("SCORE_WEIGHT_CONTROVERSY", "0.15"))
+    score_weight_sentiment: float = float(_env("SCORE_WEIGHT_SENTIMENT", "0.15"))
     # Scores at or above this threshold map to the legacy binary BUY verdict.
-    buy_score_threshold: int = int(os.getenv("BUY_SCORE_THRESHOLD", "60"))
+    buy_score_threshold: int = int(_env("BUY_SCORE_THRESHOLD", "60"))
 
     # -- Database --------------------------------------------------------------
-    db_backend: str = os.getenv("DB_BACKEND", "sqlite")
-    sqlite_path: str = os.getenv("SQLITE_PATH", "reports.db")
-    postgres_dsn: str = os.getenv(
+    db_backend: str = _env("DB_BACKEND", "sqlite")
+    sqlite_path: str = _env("SQLITE_PATH", "reports.db")
+    postgres_dsn: str = _env(
         "POSTGRES_DSN",
         "postgresql://localhost:5432/ph_advisor",
     )
 
     # -- Redis / Celery --------------------------------------------------------
-    redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    redis_url: str = _env("REDIS_URL", "redis://localhost:6379/0")
 
     # -- MCP server (required) -------------------------------------------------
     # All data-fetching tools dispatch through the PH Stocks Advisor MCP
     # server. There is no in-process fallback — a missing value is a
     # hard configuration error raised by ``mcp_client.get_client()``.
-    mcp_server_url: str = os.getenv("MCP_SERVER_URL", "")
+    mcp_server_url: str = _env("MCP_SERVER_URL", "")
 
     # -- API base URLs ---------------------------------------------------------
-    dragonfi_base_url: str = os.getenv("DRAGONFI_BASE_URL", "https://api.dragonfi.ph/api/v2")
-    pse_edge_base_url: str = os.getenv("PSE_EDGE_BASE_URL", "https://edge.pse.com.ph")
-    tradingview_scanner_url: str = os.getenv(
+    dragonfi_base_url: str = _env("DRAGONFI_BASE_URL", "https://api.dragonfi.ph/api/v2")
+    pse_edge_base_url: str = _env("PSE_EDGE_BASE_URL", "https://edge.pse.com.ph")
+    tradingview_scanner_url: str = _env(
         "TRADINGVIEW_SCANNER_URL",
         "https://scanner.tradingview.com/philippines/scan",
     )
-    bsp_base_url: str = os.getenv("BSP_BASE_URL", "https://www.bsp.gov.ph")
+    bsp_base_url: str = _env("BSP_BASE_URL", "https://www.bsp.gov.ph")
 
     # -- Timezone ---------------------------------------------------------------
-    timezone: str = os.getenv("TIMEZONE", "Asia/Manila")
+    timezone: str = _env("TIMEZONE", "Asia/Manila")
 
     # -- Output directory (used as default base for exported files) -------------
-    output_dir: str = os.getenv("OUTPUT_DIR", "")
+    output_dir: str = _env("OUTPUT_DIR", "")
 
     # -- Microsoft Entra ID (Azure AD) -----------------------------------------
-    entra_client_id: str = os.getenv("ENTRA_CLIENT_ID", "")
-    entra_client_secret: str = os.getenv("ENTRA_CLIENT_SECRET", "")
-    entra_tenant_id: str = os.getenv("ENTRA_TENANT_ID", "common")
-    entra_redirect_path: str = os.getenv("ENTRA_REDIRECT_PATH", "/auth/callback")
-    flask_secret_key: str = os.getenv("FLASK_SECRET_KEY", DEFAULT_FLASK_SECRET_KEY)
+    entra_client_id: str = _env("ENTRA_CLIENT_ID", "")
+    entra_client_secret: str = _env("ENTRA_CLIENT_SECRET", "")
+    entra_tenant_id: str = _env("ENTRA_TENANT_ID", "common")
+    entra_redirect_path: str = _env("ENTRA_REDIRECT_PATH", "/auth/callback")
+    flask_secret_key: str = _env("FLASK_SECRET_KEY", DEFAULT_FLASK_SECRET_KEY)
 
     @property
     def entra_authority(self) -> str:
         return f"https://login.microsoftonline.com/{self.entra_tenant_id}"
 
     # -- Google OAuth2 ---------------------------------------------------------
-    google_client_id: str = os.getenv("GOOGLE_CLIENT_ID", "")
-    google_client_secret: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
-    google_redirect_path: str = os.getenv("GOOGLE_REDIRECT_PATH", "/auth/google/callback")
+    google_client_id: str = _env("GOOGLE_CLIENT_ID", "")
+    google_client_secret: str = _env("GOOGLE_CLIENT_SECRET", "")
+    google_redirect_path: str = _env("GOOGLE_REDIRECT_PATH", "/auth/google/callback")
 
     # -- Passkeys / WebAuthn ---------------------------------------------------
     # RP ID is the domain passkeys are bound to (host only, no scheme/port).
@@ -168,8 +176,8 @@ class Settings:
     # Dev defaults target localhost so passkeys work in a local secure context.
     # Off by default (empty RP ID). Enable locally with WEBAUTHN_RP_ID=localhost;
     # in prod set WEBAUTHN_RP_ID=phstockadvisor.sakayandgo.com and the matching origin.
-    webauthn_rp_id: str = os.getenv("WEBAUTHN_RP_ID", "")
-    webauthn_rp_name: str = os.getenv("WEBAUTHN_RP_NAME", "PH Stock Advisor AI")
+    webauthn_rp_id: str = _env("WEBAUTHN_RP_ID", "")
+    webauthn_rp_name: str = _env("WEBAUTHN_RP_NAME", "PH Stock Advisor AI")
     webauthn_origin: str = os.getenv("WEBAUTHN_ORIGIN", "http://localhost:5180")
 
     @property
@@ -180,47 +188,47 @@ class Settings:
     @property
     def auth_enabled(self) -> bool:
         """True when at least one sign-in method is configured."""
-        ms_ok = self.entra_client_id and self.entra_client_id != "NOTSET"
-        g_ok = self.google_client_id and self.google_client_id != "NOTSET"
+        ms_ok = self.entra_client_id
+        g_ok = self.google_client_id
         return bool(ms_ok or g_ok or self.passkey_enabled)
 
     @property
     def google_enabled(self) -> bool:
-        return bool(self.google_client_id and self.google_client_id != "NOTSET")
+        return bool(self.google_client_id)
 
     @property
     def entra_enabled(self) -> bool:
-        return bool(self.entra_client_id and self.entra_client_id != "NOTSET")
+        return bool(self.entra_client_id)
 
     # -- HTTP timeouts (seconds) -----------------------------------------------
-    http_timeout: int = int(os.getenv("HTTP_TIMEOUT", "15"))
+    http_timeout: int = int(_env("HTTP_TIMEOUT", "15"))
 
     # -- Analysis thresholds ---------------------------------------------------
     # Trend classification (movement_service)
-    trend_up_threshold: float = float(os.getenv("TREND_UP_THRESHOLD", "5"))
-    trend_down_threshold: float = float(os.getenv("TREND_DOWN_THRESHOLD", "-5"))
+    trend_up_threshold: float = float(_env("TREND_UP_THRESHOLD", "5"))
+    trend_down_threshold: float = float(_env("TREND_DOWN_THRESHOLD", "-5"))
 
     # Spike detection (controversy_service)
-    spike_std_multiplier: float = float(os.getenv("SPIKE_STD_MULTIPLIER", "3"))
-    spike_min_abs_return: float = float(os.getenv("SPIKE_MIN_ABS_RETURN", "0.05"))
-    high_volatility_threshold: float = float(os.getenv("HIGH_VOLATILITY_THRESHOLD", "0.03"))
-    overvaluation_multiplier: float = float(os.getenv("OVERVALUATION_MULTIPLIER", "1.3"))
-    distress_multiplier: float = float(os.getenv("DISTRESS_MULTIPLIER", "0.7"))
+    spike_std_multiplier: float = float(_env("SPIKE_STD_MULTIPLIER", "3"))
+    spike_min_abs_return: float = float(_env("SPIKE_MIN_ABS_RETURN", "0.05"))
+    high_volatility_threshold: float = float(_env("HIGH_VOLATILITY_THRESHOLD", "0.03"))
+    overvaluation_multiplier: float = float(_env("OVERVALUATION_MULTIPLIER", "1.3"))
+    distress_multiplier: float = float(_env("DISTRESS_MULTIPLIER", "0.7"))
 
     # Price catalyst detection (price_service)
-    catalyst_yield_threshold: float = float(os.getenv("CATALYST_YIELD_THRESHOLD", "3.0"))
-    catalyst_range_pct: float = float(os.getenv("CATALYST_RANGE_PCT", "65"))
-    catalyst_day_change_pct: float = float(os.getenv("CATALYST_DAY_CHANGE_PCT", "0.5"))
-    catalyst_near_high_pct: float = float(os.getenv("CATALYST_NEAR_HIGH_PCT", "5"))
+    catalyst_yield_threshold: float = float(_env("CATALYST_YIELD_THRESHOLD", "3.0"))
+    catalyst_range_pct: float = float(_env("CATALYST_RANGE_PCT", "65"))
+    catalyst_day_change_pct: float = float(_env("CATALYST_DAY_CHANGE_PCT", "0.5"))
+    catalyst_near_high_pct: float = float(_env("CATALYST_NEAR_HIGH_PCT", "5"))
 
     # -- Rate limiting ---------------------------------------------------------
-    daily_analysis_limit: int = int(os.getenv("DAILY_ANALYSIS_LIMIT", "5"))
+    daily_analysis_limit: int = int(_env("DAILY_ANALYSIS_LIMIT", "5"))
 
     # -- Transactional email (ZeptoMail) ----------------------------------------
     # No key → console sender (logs instead of sending), so dev and tests never
     # need mail credentials. ZeptoMail verifies exact domains — the from address
     # must belong to a domain verified in the ZeptoMail console.
-    zeptomail_api_key: str = os.getenv("ZEPTOMAIL_API_KEY", "")
+    zeptomail_api_key: str = _env("ZEPTOMAIL_API_KEY", "")
     email_from_address: str = _env("EMAIL_FROM_ADDRESS", "customer.success@sakayandgo.com")
     # Base URL used to build absolute links in emails (report pages). Falls back
     # to the WebAuthn origin, which already names the public https origin in prod.
@@ -271,13 +279,13 @@ def get_redis() -> redis_lib.Redis:  # type: ignore[name-defined]
     keeping the total number of Redis connections bounded regardless
     of how many Gunicorn threads or Flask requests are active.
 
-    Pool size is configurable via ``REDIS_MAX_CONNECTIONS`` (default: 20).
+    Pool size is configurable via ``REDIS_MAX_CONNECTIONS`` (default: 10).
     """
     import redis as redis_lib  # local import to avoid cost at module level
 
     global _redis_pool
     if _redis_pool is None:
-        max_conn = int(os.getenv("REDIS_MAX_CONNECTIONS", "10"))
+        max_conn = int(_env("REDIS_MAX_CONNECTIONS", "10"))
         _redis_pool = redis_lib.ConnectionPool.from_url(
             get_settings().redis_url,
             max_connections=max_conn,
@@ -297,7 +305,7 @@ def get_redis_raw() -> redis_lib.Redis:  # type: ignore[name-defined]
 
     global _redis_pool_raw
     if _redis_pool_raw is None:
-        max_conn = int(os.getenv("REDIS_MAX_CONNECTIONS", "10"))
+        max_conn = int(_env("REDIS_MAX_CONNECTIONS", "10"))
         _redis_pool_raw = redis_lib.ConnectionPool.from_url(
             get_settings().redis_url,
             max_connections=max_conn,

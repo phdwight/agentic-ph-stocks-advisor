@@ -34,6 +34,14 @@ from ph_stocks_advisor.infra.repository_mappers import (
 )
 from ph_stocks_advisor.infra.repository_schema import initialize_sqlite_schema
 
+# Identity providers keep the casing the user registered with, while the
+# sign-in form lower-cases its input, so compare case-insensitively. An exact
+# match wins; otherwise the oldest account does.
+_USER_BY_EMAIL_SQL = """
+SELECT * FROM users WHERE LOWER(email) = LOWER(?)
+ORDER BY CASE WHEN email = ? THEN 0 ELSE 1 END, created_at LIMIT 1
+"""
+
 
 class SQLiteReportRepository(AbstractReportRepository):
     """SQLite-backed repository — great for dev / single-user use."""
@@ -214,7 +222,7 @@ class SQLiteReportRepository(AbstractReportRepository):
 
     def get_user_by_email(self, email: str) -> UserRecord | None:
         conn = self._get_conn()
-        row = conn.execute("SELECT * FROM users WHERE email = ? LIMIT 1", (email,)).fetchone()
+        row = conn.execute(_USER_BY_EMAIL_SQL, (email, email)).fetchone()
         return row_to_user(row) if row is not None else None
 
     # ------------------------------------------------------------------

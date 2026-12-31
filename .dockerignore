@@ -64,9 +64,6 @@ scripts/
 infra/
 otel/
 
-# Sibling service with its own build context (./admin) — not part of this image
-admin/
-
 # Docs & design assets
 docs/
 README.md

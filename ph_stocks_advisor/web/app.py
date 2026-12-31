@@ -26,9 +26,10 @@ from flask import Flask, abort, g, jsonify, request, session
 from markupsafe import Markup
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from ph_stocks_advisor.export.formatter import to_local
 from ph_stocks_advisor.export.html import _body_to_html
 from ph_stocks_advisor.infra import trading_calendar
-from ph_stocks_advisor.infra.config import get_redis, get_repository, get_settings
+from ph_stocks_advisor.infra.config import PLACEHOLDER_FLASK_SECRET_KEYS, _env, get_redis, get_repository, get_settings
 from ph_stocks_advisor.web.auth import auth_bp, get_current_user
 from ph_stocks_advisor.web.rate_limit import get_remaining as rl_get_remaining
 from ph_stocks_advisor.web.rate_limit import release as rl_release
@@ -93,8 +94,8 @@ def _app_version() -> str:
 
 
 # Cache-busting revision for static assets. A content hash (not the app
-# version — that only bumps on GitHub Releases, so it can stay identical
-# across deploys and let CDN/browser caches serve stale CSS/JS). The hash
+# version — that only bumps when a merge to ``main`` mints a tag, so it can
+# stay identical across deploys and let CDN/browser caches serve stale CSS/JS). The hash
 # changes exactly when any static file changes.
 _ASSET_REV_CACHE: str | None = None
 
@@ -146,8 +147,13 @@ def _next_cutoff() -> datetime:
 
 
 def _is_past_cutoff() -> bool:
-    """Return True if the current PHT time is at or past the 3 PM close hour."""
-    return datetime.now(tz=_PHT).hour >= _CUTOFF_HOUR_PHT
+    """Return True unless today is a trading day that has not closed yet.
+
+    Weekends and holidays count as past the cutoff all day: the latest close
+    is final, and there is no 3 PM event left to wait for.
+    """
+    now = datetime.now(tz=_PHT)
+    return now.hour >= _CUTOFF_HOUR_PHT or not trading_calendar.is_trading_day(now.date())
 
 
 def _cutoff_label() -> str:
@@ -202,11 +208,10 @@ def create_app() -> Flask:
     """Application factory — returns a configured Flask instance."""
     settings = get_settings()
 
-    # Fail fast if the default secret key is used with auth enabled.
-    _DEFAULT_SECRET = "ph-stocks-advisor-change-me-in-production"
-    if settings.auth_enabled and settings.flask_secret_key == _DEFAULT_SECRET:
+    # Fail fast if a publicly known secret key is used with auth enabled.
+    if settings.auth_enabled and settings.flask_secret_key.strip() in PLACEHOLDER_FLASK_SECRET_KEYS:
         raise RuntimeError(
-            "FLASK_SECRET_KEY must be changed from its default value "
+            "FLASK_SECRET_KEY must be changed from its placeholder value "
             "when authentication is enabled.  Set a strong random "
             "value via the FLASK_SECRET_KEY environment variable."
         )
@@ -497,6 +502,8 @@ def create_app() -> Flask:
             abort(403)
         return None
 
+    app.add_template_filter(to_local, "to_local")
+
     @app.template_filter("md_to_html")
     def md_to_html_filter(text: str) -> Markup:
         """Convert light-markdown section body to formatted HTML."""
@@ -546,6 +553,7 @@ def create_app() -> Flask:
             created = getattr(r, "created_at", None)
             if created is None:
                 continue
+            created = to_local(created)
             day_key = created.strftime("%Y-%m-%d")
             if day_key != current_key:
                 grouped.append({"date": created, "stocks": []})
@@ -577,7 +585,8 @@ def main() -> None:
 
       - ``WEB_WORKERS``      — number of worker processes (default: 4)
       - ``WEB_THREADS``      — threads per worker, gthread only (default: 2)
-      - ``WEB_WORKER_CLASS``  — Gunicorn worker class (default: gevent)
+      - ``WEB_WORKER_CLASS``  — Gunicorn worker class
+        (default: ``ph_stocks_advisor.web.worker.GeventWorkerNoSSL``)
       - ``WEB_WORKER_CONNECTIONS`` — max simultaneous clients per worker,
         gevent only (default: 1000)
       - ``WEB_TIMEOUT``      — worker timeout in seconds (default: 120)
@@ -586,7 +595,6 @@ def main() -> None:
       Werkzeug server with auto-reload.
     """
     import argparse
-    import os
 
     from ph_stocks_advisor.infra.logging import LOG_FORMAT_GUNICORN_ACCESS, configure_logging
 
@@ -607,11 +615,11 @@ def main() -> None:
         # Production: launch Gunicorn.
         from gunicorn.app.wsgiapp import WSGIApplication  # noqa: WPS433
 
-        workers = os.getenv("WEB_WORKERS", str(_DEFAULT_WORKERS))
-        threads = os.getenv("WEB_THREADS", str(_DEFAULT_THREADS))
-        worker_class = os.getenv("WEB_WORKER_CLASS", _DEFAULT_WORKER_CLASS)
-        timeout = os.getenv("WEB_TIMEOUT", "120")
-        worker_connections = os.getenv("WEB_WORKER_CONNECTIONS", "1000")
+        workers = _env("WEB_WORKERS", str(_DEFAULT_WORKERS))
+        threads = _env("WEB_THREADS", str(_DEFAULT_THREADS))
+        worker_class = _env("WEB_WORKER_CLASS", _DEFAULT_WORKER_CLASS)
+        timeout = _env("WEB_TIMEOUT", "120")
+        worker_connections = _env("WEB_WORKER_CONNECTIONS", "1000")
 
         # Gunicorn reads sys.argv — replace it with our own flags.
         import sys

@@ -11,11 +11,13 @@ param pgAdminUser = 'phadmin'
 //     --parameters main.bicepparam \
 //     --parameters pgAdminPassword='<password>' \
 //                  openaiApiKey='<key>' \
+//                  flaskSecretKey='<random secret>' \
 //                  tavilyApiKey='<key>' \
 //                  langfusePublicKey='<key>' \
 //                  langfuseSecretKey='<key>'
 param pgAdminPassword = ''
 param openaiApiKey = ''
+param flaskSecretKey = ''
 param tavilyApiKey = ''
 param langfusePublicKey = ''
 param langfuseSecretKey = ''

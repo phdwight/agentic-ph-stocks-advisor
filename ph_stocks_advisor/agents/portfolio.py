@@ -18,6 +18,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
+from ph_stocks_advisor.agents.messages import message_text
 from ph_stocks_advisor.agents.prompts import PORTFOLIO_ANALYSIS_PROMPT
 from ph_stocks_advisor.infra.config import get_today
 from ph_stocks_advisor.infra.tracing import build_langfuse_config, flush_langfuse
@@ -111,6 +112,6 @@ class PortfolioAgent:
             config=invoke_config,
         )
         try:
-            return str(response.content)
+            return message_text(response)
         finally:
             flush_langfuse()

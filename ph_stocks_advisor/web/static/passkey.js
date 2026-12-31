@@ -57,6 +57,7 @@
   let announced15s = false;
   let submitInFlight = false;
   let verifyInFlight = false;
+  let resendInFlight = false;
   let sendSeq = 0; // cancels stale in-flight async transitions on mode switch / email edit
 
   const monotonicNow = () =>
@@ -588,7 +589,8 @@
   const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
   async function handleSubmit() {
-    if (submitInFlight) return;
+    // A resend replaces the code being typed, so let it settle first.
+    if (submitInFlight || resendInFlight) return;
     clearError();
     const email = (emailInput.value || "").trim();
     if (!EMAIL_RE.test(email) || email.length > 254) {
@@ -818,6 +820,7 @@
     // Switching modes always restarts either flow at step 1 and cancels in-flight work.
     sendSeq += 1;
     submitInFlight = false;
+    resendInFlight = false;
     verifyInFlight = false;
     leaveCodeStage();
     leaveLoginCodeStage();
@@ -836,10 +839,13 @@
 
   if (resendBtn) {
     resendBtn.addEventListener("click", async () => {
+      // A new code would invalidate the one being verified right now.
+      if (submitInFlight) return;
       clearError();
       const email = (emailInput.value || "").trim();
       const activeMode = mode;
       const seq = ++sendSeq;
+      resendInFlight = true;
       resendBtn.disabled = true;
       resendBtn.classList.add("is-busy");
       resendBtn.textContent = "Sending code…";
@@ -881,6 +887,7 @@
           showError("Couldn't send the code. Check your connection and try again.");
         }
       } finally {
+        resendInFlight = false;
         resendBtn.classList.remove("is-busy");
         if (seq === sendSeq && mode === activeMode) {
           if (mode === "login" && loginStage === "code") {

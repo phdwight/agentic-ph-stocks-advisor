@@ -20,7 +20,14 @@ from ph_stocks_advisor.data.clients.tradingview import (
     fetch_tradingview_snapshot,
     format_tv_performance_summary,
 )
-from ph_stocks_advisor.data.models import PriceMovement, SuspensionInfo, TrendDirection, normalize_symbol
+from ph_stocks_advisor.data.models import (
+    PriceMovement,
+    SuspensionInfo,
+    TrendDirection,
+    format_price,
+    normalize_symbol,
+    round_price,
+)
 from ph_stocks_advisor.data.services.price import detect_price_catalysts
 from ph_stocks_advisor.infra.config import get_settings, get_today
 
@@ -51,6 +58,21 @@ def _fetch_suspension(symbol: str) -> SuspensionInfo:
     except Exception as exc:  # pragma: no cover
         logger.warning("PSE EDGE suspension lookup unavailable for %s: %s", symbol, exc)
         return SuspensionInfo(symbol=symbol, trading_status="Open", is_suspended=False)
+
+
+def _suspended_for_over_a_year(suspension: SuspensionInfo) -> bool:
+    """Whether the suspension itself explains an empty 1-year history.
+
+    A missing history can equally mean PSE EDGE failed to answer, so "no
+    trades" may only be claimed when the known start date covers the window.
+    """
+    try:
+        started = pd.to_datetime(suspension.execution_date)
+    except ValueError, TypeError:
+        return False
+    if pd.isna(started):  # an empty date parses to NaT
+        return False
+    return (pd.Timestamp(get_today()) - started.normalize()).days >= 365
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +123,7 @@ def fetch_price_movement(symbol: str) -> PriceMovement:
         # Suspended trading days after the last traded date are padded with
         # ``None`` so the 1-year chart clearly marks the non-trading period.
         daily = hist["Close"].dropna()
-        monthly_prices: list[float | None] = [round(float(p), 2) for p in daily.tolist()]
+        monthly_prices: list[float | None] = [round_price(p) for p in daily.tolist()]
 
         suspension = _fetch_suspension(symbol)
         if suspension.is_suspended and len(daily.index) > 0:
@@ -125,7 +147,7 @@ def fetch_price_movement(symbol: str) -> PriceMovement:
                     0,
                     f"TRADING SUSPENDED since {susp_start} ({len(suspended_bdays)} trading days "
                     f"with zero trades; last traded on {last_trade_dt.strftime('%Y-%m-%d')} "
-                    f"at ₱{year_end:.2f}).",
+                    f"at ₱{format_price(year_end)}).",
                 )
 
         monthly_prices = monthly_prices[-365:]
@@ -134,11 +156,11 @@ def fetch_price_movement(symbol: str) -> PriceMovement:
 
         return PriceMovement(
             symbol=symbol,
-            year_start_price=round(year_start, 2),
-            year_end_price=round(year_end, 2),
+            year_start_price=round_price(year_start),
+            year_end_price=round_price(year_end),
             year_change_pct=round(year_change_pct, 2),
-            max_price=round(max_price, 2),
-            min_price=round(min_price, 2),
+            max_price=round_price(max_price),
+            min_price=round_price(min_price),
             volatility=round(volatility, 4),
             max_drawdown_pct=max_drawdown_pct,
             trend=trend,
@@ -155,46 +177,48 @@ def fetch_price_movement(symbol: str) -> PriceMovement:
     tv = fetch_tradingview_snapshot(symbol)
     perf_summary = format_tv_performance_summary(tv)
 
-    if profile:
-        high52 = float(profile.get("weekHigh52", 0) or 0)
-        low52 = float(profile.get("weekLow52", 0) or 0)
-        current = float(profile.get("price", 0) or 0)
+    if not profile and not tv:
+        return PriceMovement(symbol=symbol)
 
-        # Use TradingView's 1-year performance if available (more accurate
-        # than computing from 52-week low which is misleading)
-        tv_year_pct = tv.get("perf_year", 0.0)
-        if tv_year_pct:
-            change_pct = round(tv_year_pct, 2)
+    high52 = float(profile.get("weekHigh52") or tv.get("week_high_52") or 0)
+    low52 = float(profile.get("weekLow52") or tv.get("week_low_52") or 0)
+    current = float(profile.get("price") or tv.get("close") or 0)
+
+    # Only TradingView reports a real 1-year change. The 52-week low is not a
+    # substitute for the price a year ago (it would make every stock look like
+    # it rallied), so without it the change stays 0 and is flagged as unknown.
+    tv_year_pct = float(tv.get("perf_year") or 0.0)
+    change_pct = round(tv_year_pct, 2)
+    missing = "Daily price history" if tv_year_pct else "Daily price history and 1-year change"
+    catalysts.append(
+        f"{missing} unavailable this run — any trend, volatility or drawdown figure of zero means "
+        "'not computed', not 'flat' or 'no decline'."
+    )
+
+    suspension = _fetch_suspension(symbol)
+    fallback_prices: list[float | None] = []
+    if suspension.is_suspended:
+        since = f" since {suspension.execution_date}" if suspension.execution_date else ""
+        if _suspended_for_over_a_year(suspension):
+            fallback_prices = ([round_price(current)] + [None] * 251) if current > 0 else [None] * 252
+            detail = "no trades executed over the past year"
         else:
-            change_pct = round(((current - low52) / low52) * 100, 2) if low52 > 0 else 0.0
+            detail = "daily price history unavailable this run"
+        catalysts.insert(0, f"TRADING SUSPENDED{since} ({suspension.trading_status}) — {detail}.")
 
-        trend = _classify_trend(change_pct)
-
-        # Use TradingView monthly volatility if available
-        tv_volatility = tv.get("volatility_monthly", 0.0)
-
-        suspension = _fetch_suspension(symbol)
-        fallback_prices: list[float | None] = []
-        if suspension.is_suspended:
-            fallback_prices = ([round(current, 2)] + [None] * 251) if current > 0 else [None] * 252
-            catalysts.insert(
-                0,
-                f"TRADING SUSPENDED ({suspension.trading_status}) — no trades executed over the past year.",
-            )
-
-        return PriceMovement(
-            symbol=symbol,
-            year_start_price=round(current / (1 + tv_year_pct / 100), 2) if tv_year_pct else low52,
-            year_end_price=current,
-            year_change_pct=change_pct,
-            max_price=high52,
-            min_price=low52,
-            volatility=round(tv_volatility, 4),
-            max_drawdown_pct=round(((low52 - high52) / high52) * 100, 2) if high52 > 0 else 0.0,
-            trend=trend,
-            monthly_prices=fallback_prices,
-            price_catalysts=catalysts,
-            performance_summary=perf_summary,
-        )
-
-    return PriceMovement(symbol=symbol)
+    return PriceMovement(
+        symbol=symbol,
+        year_start_price=round_price(current / (1 + tv_year_pct / 100)) if tv_year_pct > -100 and tv_year_pct else 0.0,
+        year_end_price=current,
+        year_change_pct=change_pct,
+        max_price=high52,
+        min_price=low52,
+        volatility=round(float(tv.get("volatility_monthly") or 0.0), 4),
+        # A peak-to-trough decline needs the order of prices; the 52-week
+        # range alone cannot say whether the low came after the high.
+        max_drawdown_pct=0.0,
+        trend=_classify_trend(change_pct),
+        monthly_prices=fallback_prices,
+        price_catalysts=catalysts,
+        performance_summary=perf_summary,
+    )

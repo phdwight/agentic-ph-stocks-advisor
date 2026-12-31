@@ -14,17 +14,17 @@ Top-level package for the Agentic PH Stocks Advisor application, providing the C
   - [web](./web/README.md) - Flask web application (`create_app`), Celery app (`celery_app`), background tasks (`analyse_stock`, `portfolio_analyse_stock`), authentication, passkey, SSE progress, and rate limiting.
 
 ## Invariants
-- `[main.py:_analyse_single]` - Stock symbols are normalized via `symbol.upper().replace('.PS', '')` before invoking `run_analysis(symbol)`.
+- `[main.py:_analyse_single]` - Stock symbols are normalized via `normalize_symbol()` (trim, uppercase, drop a trailing `.PS`) before invoking `run_analysis(symbol)`.
 - `[main.py:_analyse_single]` - If `result.get('final_report')` is returned as a `dict`, it is coerced into a `FinalReport` instance via `FinalReport(**report)`.
 - `[main.py:_analyse_single]` - Database persistence errors are caught and logged to `stdout` without aborting report printing or file export, and `repo.close()` is guaranteed via a `finally` block.
-- `[main.py:main]` - When analysing multiple symbols (`len(symbols) > 1`), any user-supplied `-o`/`--output` path is ignored (`output_path = None`) so each exported file auto-names to `<SYMBOL>_report<ext>`.
+- `[main.py:main]` - When analysing multiple symbols (`len(symbols) > 1`), any user-supplied `-o`/`--output` path is ignored (`output_path = None`) so each exported file auto-names to `<OUTPUT_DIR>/<SYMBOL>_report<ext>`. With one symbol and several formats, `-o` keeps its name and gets one suffix per format.
 - `[main.py:main]` - Exits with code `130` (`sys.exit(130)`) on `KeyboardInterrupt` inside `_analyse_single`, and exits with code `1` (`sys.exit(1)`) if one or more symbols fail analysis.
 
 ## Side Effects
 - `[main.py:main]` - Calls `configure_logging()` to initialize application logging and reads `sys.argv` via `argparse` (or directly checks `sys.argv` for `--<fmt>` flags when `symbol` is passed programmatically).
 - `[main.py:_analyse_single]` - Invokes `run_analysis(symbol)` which executes external LLM calls and market data fetches via the LangGraph workflow.
 - `[main.py:_analyse_single]` - Opens a database repository via `get_repository()`, saves a `ReportRecord` (`repo.save(record)`), and closes the connection (`repo.close()`).
-- `[main.py:_analyse_single]` - Creates parent directories (`out.parent.mkdir(parents=True, exist_ok=True)`) and writes formatted report files (`formatter.write(rec, out)`) to the filesystem when export flags are specified.
+- `[main.py:_analyse_single]` - Writes formatted report files (`formatter.write(rec, out)`) to the filesystem when export flags are specified.
 - `[main.py:_print_report]` - Writes formatted analysis reports, status messages, and errors to `stdout`, and terminates the process via `sys.exit` on failure or interrupt.
 
 ## Verification

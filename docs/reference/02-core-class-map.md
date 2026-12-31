@@ -1,6 +1,6 @@
 # 02 · Core class map
 
-Seven LLM-backed agents cover the analysis; three protocols cover persistence, mail, and models. Concrete classes are wired in `infra/config.py` — nothing else knows which column of the swap table is live.
+Eight LLM-backed agents — six specialists, the consolidator and the portfolio agent — cover the analysis; three protocols cover persistence, mail, and models. Concrete classes are wired in `infra/config.py` — nothing else knows which column of the swap table is live.
 
 ## Agents
 
@@ -35,7 +35,7 @@ Seven LLM-backed agents cover the analysis; three protocols cover persistence, m
 
 ### `AbstractReportRepository` — `infra/repository.py`
 
-- `save` / `get_latest` / `get_by_id` → `ReportRecord`
+- `save` / `get_latest_by_symbol` / `get_by_id` → `ReportRecord`
 - `save_user` / `get_user_by_email` → `UserRecord`
 - `add/list_webauthn_credentials` → credentials
 - `save_portfolio_report` → id
@@ -48,12 +48,12 @@ Seven LLM-backed agents cover the analysis; three protocols cover persistence, m
 - `build_report_email(…)` → Tala-styled report mail
 - `build_verification_email(…)` → 6-digit code mail
 
-> Console (no key) **or** ZeptoMail · **no email failure of any kind may interrupt the flow** — logged, never raised past the seam.
+> Console (no key) **or** ZeptoMail · senders raise `EmailSendError`: a failed report mail is logged and never interrupts the analysis, while a failed code mail is reported to the user.
 
-### Web plumbing boundary — `rate_limit` · `dedup` · `progress`
+### Web plumbing boundary — `rate_limit` · `runtime` · `progress`
 
 - `rl_reserve` / `rl_release` → atomic, 5/day
-- `SET NX` inflight claim → one run per ticker
+- `SET NX` inflight claim → one run per ticker (runs on a customer's own key: one per ticker, user and provider)
 - `publish_progress` → SSE → snapshot + stream
 
 > All three live in Redis · a failed analysis releases its rate-limit slot so the user can retry.
@@ -71,9 +71,9 @@ Seven LLM-backed agents cover the analysis; three protocols cover persistence, m
 
 ## Sign-in — passkey-first, verified email
 
-1. **Login page** — email-first; decoy credentials make unknown emails indistinguishable.
+1. **Login page** — email-first; an address without an account is guided to sign up, so the page does reveal registration (a deliberate trade-off; codes are limited to one per address per minute). Accounts without a usable passkey get a single-use code valid for 1 minute.
 2. **`register/send-code`** — consent + emailed 6-digit code: HMAC-hashed in session, 10 min TTL, 5 attempts, 60 s resend, newest 2 codes stay valid.
-3. **`register/begin` · `complete`** — WebAuthn ceremony; the code is checked before the exists-check, so begin answers uniformly.
+3. **`register/begin` · `complete`** — WebAuthn ceremony; the code is checked before the exists-check, so only the owner of the inbox learns the outcome.
 4. **Session user** — `user_id` *is* the email: reports, limits, and result mail all key on it.
 
 Google / Microsoft OAuth stays as account recovery. Passkeys bind to `WEBAUTHN_RP_ID` — changing the domain invalidates every credential.
@@ -92,6 +92,6 @@ The score is the weighted mean of six per-dimension sub-scores (weights env-tuna
 
 ## Ship pipeline — tag-driven, path-gated
 
-Merge to `main` → tests → **Bump Version & Tag** (app version == git tag == image tag) → multi-arch image to GHCR. The image rebuilds **only when its inputs change**; deps are locked via pip-compiled `requirements.txt` (CI resolves fresh from `pyproject` — the reason the `mcp<2` and `redis<6.5` ceilings exist).
+Merge to `main` → tests → **Bump Version & Tag** (app version == git tag == image tag) → multi-arch image to GHCR. The image rebuilds **only when its inputs change**; deps are locked via pip-compiled `requirements.txt` (CI resolves fresh from `pyproject`).
 
 Prod pulls `docker-compose.prod.yml` verbatim: the same app image serves web / worker / MCP, selected by entrypoint; the cloudflared tunnel is opt-in via the `tunnel` profile with its token in `.env`.

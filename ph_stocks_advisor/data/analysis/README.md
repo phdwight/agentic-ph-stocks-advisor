@@ -14,7 +14,7 @@ Pure data-analysis package that transforms OHLCV DataFrames into plain-English c
 - `[candlestick.py:_detect_notable_candles]` - Skips rows where `Open == 0`, filters for `abs(body_pct) >= body_threshold_pct` (default `5.0%`), and returns at most `top_n` (default `5`) candles sorted by descending absolute body percentage.
 - `[candlestick.py:_detect_gaps]` - Skips rows where previous `Close == 0` and records gap events where `abs(gap_pct) >= gap_threshold_pct` (default `2.0%`).
 - `[candlestick.py:_detect_volume_spikes]` - Returns `[]` if `"Volume"` column is absent or sums to `0`; otherwise evaluates rows from index `window` (default `20`, rolling mean `min_periods=5`) onward where `day_vol / avg >= multiplier` (default `3.0`).
-- `[candlestick.py:_detect_consecutive_pressure]` - Flushes and resets active streaks when `Open == 0` or candle direction flips (`Close < Open` is bearish, `Close >= Open` is bullish), recording only streaks with `streak_len >= min_streak` (default `3`).
+- `[candlestick.py:_detect_consecutive_pressure]` - Flushes and resets active streaks when `Open == 0`, the candle is flat (`Close == Open`), or its direction flips, recording only streaks with `streak_len >= min_streak` (default `3`).
 
 ## Side Effects
 - `[candlestick.py:analyse_candlesticks]` - Logs warnings via `logging.getLogger(__name__).warning(...)` when any internal detector raises an `Exception`.

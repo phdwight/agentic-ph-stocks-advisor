@@ -10,7 +10,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  workflow_dispatch:   # manual re-run (bump is skipped; build still publishes)
+  workflow_dispatch:   # manual re-run of the checks only (no bump, publish or deploy)
 
 concurrency:
   group: cicd-main-${{ github.ref }}
@@ -305,7 +305,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # ── Deploy to Azure Container Apps ────────────────────────────────────────
       # ── Verify the published artifact carries the version its tag claims ──
       # Pulls the freshly pushed :X.Y.Z image and asks the app for the version
       # it reports at runtime. Catches bake/off-by-one regressions immediately.
@@ -340,6 +339,7 @@ jobs:
             exit 1
           fi
 
+  # ── Deploy to Azure Container Apps ────────────────────────────────────────
   deploy-azure:
     name: Deploy to Azure
     runs-on: ubuntu-latest
@@ -374,8 +374,6 @@ jobs:
         if: steps.check.outputs.skip == 'false'
         run: ./infra/azure/deploy.sh --update
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || 'ph-stocks-advisor-rg' }}
           AZURE_APP_NAME: ${{ vars.AZURE_APP_NAME || 'phstocks' }}
           IMAGE_TAG: ${{ github.sha }}
@@ -433,7 +431,9 @@ jobs:
 
             echo "▸ Waiting for health check …"
             sleep 10
-            curl -sf http://localhost:${WEB_PORT:-5000}/healthz || {
+            # `compose port` resolves WEB_PORT from .env exactly as `up` did.
+            web_addr=$(docker compose -f docker-compose.prod.yml port web 5000)
+            curl -sf "http://localhost:${web_addr##*:}/healthz" || {
               echo "❌ Health check failed"
               docker compose -f docker-compose.prod.yml logs --tail=50 web
               exit 1

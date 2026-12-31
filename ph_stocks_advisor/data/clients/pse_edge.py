@@ -17,6 +17,7 @@ No API key required — the PSE EDGE endpoints are public.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from datetime import datetime, timedelta
 from typing import Any
@@ -530,6 +531,40 @@ def _resolve_ids(symbol: str) -> tuple[str, str] | None:
 # ---------------------------------------------------------------------------
 
 
+def _parse_chart_row(rec: dict[str, Any]) -> dict[str, Any] | None:
+    """Convert one ``chartData`` record to an OHLCV row.
+
+    Returns ``None`` for a row without a usable date or closing price, so one
+    bad record costs a single day rather than the whole year of history.
+    A missing open falls back to the close, a missing high/low to the edge of
+    the candle body.
+    """
+
+    def _number(key: str) -> float:
+        try:
+            value = float(rec.get(key) or 0)
+        except TypeError, ValueError:
+            return 0.0
+        return value if math.isfinite(value) and value > 0 else 0.0
+
+    try:
+        dt_val = datetime.strptime(rec.get("CHART_DATE", ""), "%b %d, %Y %H:%M:%S")
+    except TypeError, ValueError:
+        return None
+    close = _number("CLOSE")
+    if not close:
+        return None
+    opened = _number("OPEN") or close
+    return {
+        "Date": dt_val,
+        "Open": opened,
+        "High": _number("HIGH") or max(opened, close),
+        "Low": _number("LOW") or min(opened, close),
+        "Close": close,
+        "Volume": _number("VALUE"),
+    }
+
+
 def fetch_pse_edge_ohlcv(
     symbol: str,
     *,
@@ -592,31 +627,17 @@ def fetch_pse_edge_ohlcv(
             date_str = rec.get("CHART_DATE", "")
             if date_str in seen_dates:
                 continue
-            seen_dates.add(date_str)
-
-            try:
-                dt_val = datetime.strptime(date_str, "%b %d, %Y %H:%M:%S")
-            except ValueError:
+            row = _parse_chart_row(rec)
+            if row is None:
+                logger.debug("Skipping unusable PSE EDGE chart row for %s: %r", symbol, rec)
                 continue
-
-            rows.append(
-                {
-                    "Date": dt_val,
-                    "Open": float(rec.get("OPEN", 0)),
-                    "High": float(rec.get("HIGH", 0)),
-                    "Low": float(rec.get("LOW", 0)),
-                    "Close": float(rec.get("CLOSE", 0)),
-                    "Volume": float(rec.get("VALUE", 0)),
-                }
-            )
+            seen_dates.add(date_str)
+            rows.append(row)
 
         if not rows:
             return pd.DataFrame()
 
-        df = pd.DataFrame(rows)
-        df.set_index("Date", inplace=True)
-        df.sort_index(inplace=True)
-        return df
+        return pd.DataFrame(rows).set_index("Date").sort_index()
 
     except Exception as exc:
         logger.warning("PSE EDGE chart fetch failed for %s: %s", symbol, exc)

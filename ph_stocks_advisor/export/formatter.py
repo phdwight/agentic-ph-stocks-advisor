@@ -40,8 +40,14 @@ DISCLAIMER = (
 )
 
 DATA_SOURCES = (
-    "Data Sources: DragonFi (api.dragonfi.ph), PSE EDGE (edge.pse.com.ph), TradingView Scanner, Tavily Web Search"
+    "Data Sources: DragonFi (api.dragonfi.ph), PSE EDGE (edge.pse.com.ph), TradingView Scanner, "
+    "Bangko Sentral ng Pilipinas (www.bsp.gov.ph), Tavily Web Search"
 )
+
+
+def to_local(dt_val: datetime) -> datetime:
+    """Convert a stored UTC datetime to the configured ``TIMEZONE``."""
+    return dt_val.astimezone(_parse_tz(get_settings().timezone))
 
 
 def format_timestamp(dt_val: datetime | None) -> str:
@@ -56,12 +62,29 @@ def format_timestamp(dt_val: datetime | None) -> str:
     local_dt = dt_val.astimezone(tz)
     formatted = local_dt.strftime("%B %d, %Y %I:%M:%S %p")
     tz_abbr = local_dt.strftime("%Z") or str(tz)
+    if str(tz) == "Asia/Manila":
+        tz_abbr = "PHT"  # tzdata says "PST", which reads as US Pacific time
     return f"{formatted} {tz_abbr}"
 
 
 # ---------------------------------------------------------------------------
 # Shared summary parser (used by every formatter)
 # ---------------------------------------------------------------------------
+
+
+def is_table_line(line: str) -> bool:
+    """Return *True* if *line* looks like part of a Markdown table."""
+    return line.startswith("|") and line.endswith("|")
+
+
+def is_separator_line(line: str) -> bool:
+    """Return *True* for table separator rows like ``|---|---|``."""
+    return bool(re.match(r"^\|[\s:|-]+\|$", line))
+
+
+def split_table_row(line: str) -> list[str]:
+    """Return the stripped cells of a table line, keeping empty outer cells."""
+    return [cell.strip() for cell in line[1:-1].split("|")]
 
 
 def _strip_trailing_dashes(line: str) -> str:
@@ -467,13 +490,19 @@ class OutputFormatter(abc.ABC):
     # -- concrete helpers ----------------------------------------------------
 
     def write(self, record: ReportRecord, path: Path) -> None:
-        """Render *record* and write the result to *path*."""
+        """Render *record* and write the result to *path*, creating its folder."""
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.render(record))
 
 
 # ---------------------------------------------------------------------------
 # Generic CLI entry point (reusable by every format)
 # ---------------------------------------------------------------------------
+
+
+def default_output_path(symbol: str, formatter: OutputFormatter) -> Path:
+    """Return ``<OUTPUT_DIR>/<SYMBOL>_report.<ext>`` (current directory when unset)."""
+    return Path(get_settings().output_dir) / f"{symbol}_report{formatter.file_extension}"
 
 
 def export_cli(formatter: OutputFormatter) -> None:
@@ -525,6 +554,6 @@ def export_cli(formatter: OutputFormatter) -> None:
         f"(verdict: {record.verdict}, date: {record.created_at})…"
     )
 
-    out_path = Path(args.output or f"{symbol}_report{formatter.file_extension}")
+    out_path = Path(args.output) if args.output else default_output_path(symbol, formatter)
     formatter.write(record, out_path)
     print(f"✅ {formatter.format_label} saved to {out_path}")

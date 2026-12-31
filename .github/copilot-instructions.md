@@ -9,31 +9,31 @@ These instructions are automatically loaded by GitHub Copilot on every interacti
 Specifically, update the README when any of the following change:
 
 ### Architecture & Agents
-- An agent is added, removed, or renamed → update the **Architecture** diagram, agent table, and project structure
+- An agent is added, removed, or renamed → update the **02 · Architecture** diagram, agent table, and project structure
 - Agent responsibilities change (new data sources, new analysis dimensions) → update the agent table descriptions
 
 ### Data Sources
-- A new data source is added or an existing one is removed → update the **Data Sources** table
+- A new data source is added or an existing one is removed → update the data-sources table in **02 · Architecture**
 - API key requirements change → update the table's "API Key" column
 
 ### CLI & Usage
-- CLI arguments, flags, or entry points change (`pyproject.toml` `[project.scripts]`) → update the **Usage** section
+- CLI arguments, flags, or entry points change (`pyproject.toml` `[project.scripts]`) → update the **04 · Using it** section
 - New commands or subcommands are introduced → add examples
 
 ### Environment Variables
-- An environment variable is added, removed, or its default changes → update the **Environment Variables** table
+- An environment variable is added, removed, or its default changes → update the **07 · Configuration** tables
 - Mark new required variables clearly
 
 ### Project Structure
-- Files or directories are added, removed, or renamed → update the **Project Structure** tree
+- Files or directories are added, removed, or renamed → update the project-structure tree in **10 · Development**
 - Include a brief comment for each file describing its purpose
 
 ### Dependencies & Setup
-- Dependencies change in `pyproject.toml` → update **Setup** instructions if install commands are affected
+- Dependencies change in `pyproject.toml` → update the **03 · Quick start** instructions if install commands are affected
 - New optional dependency groups → document the install command
 
 ### Testing
-- Testing approach changes (new frameworks, new fixtures) → update the **Testing** section
+- Testing approach changes (new frameworks, new fixtures) → update the **10 · Development** section
 
 ## SOLID Principles
 

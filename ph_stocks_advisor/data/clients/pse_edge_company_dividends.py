@@ -150,6 +150,18 @@ def _parse_dividend_rows(html: str) -> list[DividendAnnouncement]:
     return results
 
 
+def _common_share_rows(rows: list[DividendAnnouncement]) -> list[DividendAnnouncement]:
+    """Drop the issuer's preferred-share dividends.
+
+    The table mixes in every preferred series of the issuer. Their rates and
+    ex-dates do not apply to the common ticker, and several series per quarter
+    would push the common declarations out of the ``max_results`` window. Rows
+    of some other class (e.g. "CLASS A") are kept only when none says COMMON.
+    """
+    common = [row for row in rows if "COMMON" in row.security_type.upper()]
+    return common or [row for row in rows if "PREF" not in row.security_type.upper()]
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -212,7 +224,7 @@ def fetch_company_dividend_announcements(
         )
         return []
 
-    announcements = _parse_dividend_rows(resp.text)
+    announcements = _common_share_rows(_parse_dividend_rows(resp.text))
 
     if announcements:
         logger.info(

@@ -3,7 +3,7 @@ Tests for the unified logging configuration.
 
 These tests verify behaviour, not implementation: do log lines come out
 in the expected shape, do third-party loggers stop double-emitting, and
-does Uvicorn pick up our format when FastMCP boots it?
+does Uvicorn pick up our format when MCPServer boots it?
 """
 
 from __future__ import annotations
@@ -101,7 +101,7 @@ def test_log_level_honours_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_uvicorn_logging_config_is_patched() -> None:
-    """FastMCP boots Uvicorn with the module-level default config; we
+    """MCPServer boots Uvicorn with the module-level default config; we
     must replace it so the resulting access lines use our format."""
     import uvicorn.config as uvc
 

@@ -81,11 +81,16 @@ def analyse_stock(
     user_id: str = "anonymous",
     key_owner: str | None = None,
     expected_provider: str | None = None,
+    quota_reserved: bool = True,
 ) -> dict:
     """Run the full multi-agent analysis for a stock symbol.
 
     Returns a dict with ``symbol``, ``verdict``, and ``report_id``
     so the web app can retrieve / display the result.
+
+    *quota_reserved* is ``False`` when the dispatcher took no daily-quota slot
+    (elevated, BYOK, and chained portfolio runs), so a failure must not hand
+    one back.
     """
     from ph_stocks_advisor.data.models import FinalReport
     from ph_stocks_advisor.graph.workflow import run_analysis
@@ -99,7 +104,6 @@ def analyse_stock(
         resolve_user_llm_settings,
     )
     from ph_stocks_advisor.web.progress import (
-        STEP_FETCHING,
         STEP_SAVING,
         STEP_VALIDATING,
         publish_progress,
@@ -114,8 +118,19 @@ def analyse_stock(
     )
     logger.info("Starting analysis for %s (task %s)", symbol, task_id)
 
+    def _release_quota() -> None:
+        """Return the reserved daily slot so a failed run can be retried."""
+        if not quota_reserved or expected_provider is not None:
+            return
+        try:
+            from ph_stocks_advisor.infra.config import get_redis
+
+            rl_release(get_redis(), user_id)
+        except Exception:
+            logger.warning("Failed to release rate-limit slot for %s", user_id, exc_info=True)
+
     # Notify the SSE stream that the analysis has begun.
-    publish_progress(task_id, STEP_FETCHING)
+    publish_progress(task_id, STEP_VALIDATING)
 
     active_provider: str | None = expected_provider
     try:
@@ -133,20 +148,7 @@ def analyse_stock(
         if report is None:
             error_msg = result.get("error", "Analysis produced no report.")
             logger.error("Analysis for %s failed: %s", symbol, error_msg)
-            # Release the reserved rate-limit slot so the user can retry
-            # (BYOK runs never reserved a slot).
-            if expected_provider is None:
-                try:
-                    from ph_stocks_advisor.infra.config import get_redis
-
-                    rl_redis = get_redis()
-                    rl_release(rl_redis, user_id)
-                except Exception:
-                    logger.warning(
-                        "Failed to release rate-limit slot for %s",
-                        user_id,
-                        exc_info=True,
-                    )
+            _release_quota()
             # Use STEP_VALIDATING if the error came from symbol validation,
             # otherwise use STEP_SAVING as a generic failure step.
             error_step = STEP_VALIDATING if result.get("error") else STEP_SAVING
@@ -200,6 +202,7 @@ def analyse_stock(
     except Exception as exc:
         from ph_stocks_advisor.infra.llm_errors import friendly_llm_error
 
+        _release_quota()
         raw_msg = str(exc)
         redacted_msg = redact_api_keys(raw_msg)
         friendly = friendly_llm_error(exc, user_key_provider=active_provider)
@@ -294,8 +297,11 @@ def portfolio_analyse_stock(
             logger.debug("Could not fetch live price for %s", symbol)
 
         if current_price <= 0:
-            # Fallback: try to parse from the report
-            current_price = avg_cost  # conservative fallback
+            # Without a price the P/L would be invented, and the advice with it.
+            return {
+                "symbol": symbol,
+                "error": f"The current price of {symbol} is unavailable right now. Please try again in a moment.",
+            }
 
         llm = get_agent_llm("portfolio", run_settings)
         agent = PortfolioAgent(llm)
@@ -348,9 +354,21 @@ def portfolio_analyse_stock(
         try:
             from ph_stocks_advisor.infra.config import get_redis
 
-            clear_portfolio_inflight(get_redis(), user_id, symbol)
+            clear_portfolio_inflight(get_redis(), user_id, symbol, task_id)
         except Exception:
             logger.debug("Could not clear portfolio inflight lock for %s", symbol)
+
+
+def store_portfolio_never_ran(symbol: str, task_id: str, reason: str) -> None:
+    """Record a final result for a chained portfolio task that will never start.
+
+    Without one, Celery reports it as pending forever and a page polling it
+    never stops waiting.
+    """
+    try:
+        celery_app.backend.store_result(task_id, {"symbol": symbol, "error": reason}, "SUCCESS")
+    except Exception:
+        logger.warning("Could not store the outcome of portfolio task %s", task_id, exc_info=True)
 
 
 @celery_app.task(name="clear_portfolio_inflight_on_error")
@@ -361,12 +379,14 @@ def clear_portfolio_inflight_on_error(
     *,
     user_id: str,
     symbol: str,
+    task_id: str,
 ) -> None:
     """Celery ``link_error`` callback that clears ``portfolio:inflight`` when a
     chained base ``analyse_stock`` task raises unexpectedly."""
+    store_portfolio_never_ran(symbol, task_id, "The base analysis failed. Please try again.")
     try:
         from ph_stocks_advisor.infra.config import get_redis
 
-        clear_portfolio_inflight(get_redis(), user_id, symbol)
+        clear_portfolio_inflight(get_redis(), user_id, symbol, task_id)
     except Exception:
         logger.debug("Could not clear portfolio inflight lock on error for %s", symbol)

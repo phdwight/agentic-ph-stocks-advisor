@@ -42,7 +42,7 @@ Enter a PSE ticker. A **validation node** checks the symbol, six specialist agen
 | **Price** | Current price vs 52-week range, price catalysts |
 | **Dividend** | Yield, payout ratio, sustainability, REIT rules (RA 9856), income/revenue/FCF trends, structured dividend announcements (ex-date, rate, payment date) |
 | **Movement** | 1-year trend, max drawdown, candlestick patterns, TradingView multi-period performance |
-| **Valuation** | PE/PB/PEG ratios, Graham Number fair value estimate |
+| **Valuation** | PE/PB ratios, Graham Number fair value estimate |
 | **Controversy** | Price spike detection, risk factors, news headlines surfaced via the MCP data tool |
 | **Sentiment** | Global events impact (wars, pandemics, economic shifts, climate); macro context via the MCP data tool |
 | **Consolidator** | Merges all analyses → prose summary + six per-dimension sub-scores (0–100). Weighted average → final score (env-tunable weights). Structured output with regex fallback |
@@ -67,16 +67,17 @@ A detailed diagram of the LangGraph flow — including MCP tool calls and the pe
 | **DragonFi** (`api.dragonfi.ph`) | Not required | Primary — price, dividends, valuation, financials, news, symbol validation |
 | **PSE EDGE** (`edge.pse.com.ph`) | Not required | Primary for daily OHLCV history, spike detection, declared dividend disclosures (SEC Form 6-1), and company dividend announcements (ex-date, rate, payment date); also the outage fallback for validation, price, financials, and REIT status |
 | **TradingView Scanner** | Not required | Multi-period performance & volatility |
+| **BSP** (`www.bsp.gov.ph`) | Not required | Official key interest rates and the USD/PHP reference rate for the sentiment context |
 | **Tavily** | Optional | Server-side web-search enrichment for the sentiment data tool (not exposed as an LLM tool) |
 
 <details>
 <summary><b>SOLID principles applied</b></summary>
 
-- **S**ingle Responsibility — each domain service (`price_service`, `dividend_service`, …) handles one data concern; `tools.py` is a thin re-export façade
-- **O**pen/Closed — new agents are added via `AGENT_REGISTRY` in `workflow.py`; new export formats by subclassing `OutputFormatter` and registering in `FORMATTER_REGISTRY`; existing code needs no changes
+- **S**ingle Responsibility — each domain service (`data/services/price.py`, `dividend.py`, …) handles one data concern; `data/tools.py` is a thin façade over the MCP client
+- **O**pen/Closed — new agents are wired into the graph through `AGENT_REGISTRY` in `workflow.py` (their state key, fallback, sub-score and report section are added alongside); new export formats by subclassing `OutputFormatter` and registering in `FORMATTER_REGISTRY`
 - **L**iskov Substitution — `build_chat_model(spec)` returns `BaseChatModel` for either OpenAI or Anthropic; agents depend only on the abstract type. `PdfFormatter` and `HtmlFormatter` are drop-in `OutputFormatter` replacements
 - **I**nterface Segregation — tool functions return narrow, typed Pydantic models; `OutputFormatter` exposes only `render()`, `write()`, and metadata properties
-- **D**ependency Inversion — the LLM is injected into `build_graph(llm=...)`; the repository layer is an ABC with SQLite/Postgres implementations; data tools depend on the `data/tools.py` façade, which transparently swaps the in-process service for a remote MCP client based on configuration
+- **D**ependency Inversion — LLMs can be injected into `run_analysis(symbol, llm=..., mini_llm=...)`; the repository layer is an ABC with SQLite/Postgres implementations; agents depend on the `data/tools.py` façade, never on the MCP client or a data provider directly
 
 </details>
 
@@ -98,7 +99,7 @@ docker compose down                          # stop (keeps the pgdata18 volume; 
 | **web** | Flask web UI via Gunicorn + gevent | host 5180 → 5000 |
 | **worker** | Celery worker — runs analyses in the background | — |
 | **db** | PostgreSQL 18 — persistent report storage | internal |
-| **redis** | Redis 7 — Celery broker & result backend | internal |
+| **redis** | Redis 8 — Celery broker & result backend | internal |
 | **mcp** | MCP server — PSE data tools over Streamable HTTP | host 5184 → 8000 |
 | **adminer** | Adminer database UI (log in with the Postgres credentials; LAN only) | host 5181 → 8080 |
 | **advisor** | One-shot CLI analysis (optional) | — |
@@ -110,8 +111,13 @@ Exported files (PDF / HTML) land in `./output` on the host via a bind mount.
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"                      # add ".[postgres]" for PostgreSQL support
-cp .env.example .env                         # set OPENAI_API_KEY or ANTHROPIC_API_KEY
+cp .env.example .env                         # set OPENAI_API_KEY or ANTHROPIC_API_KEY,
+                                             # and uncomment MCP_SERVER_URL
+MCP_PORT=5184 ph-advisor-mcp &               # the data server every analysis needs
+ph-advisor TEL
 ```
+
+The web UI additionally needs Redis and a worker: `celery -A ph_stocks_advisor.web.celery_app:celery_app worker`, then `ph-advisor-web`.
 
 <details>
 <summary><b>Optional: OpenTelemetry observability stack</b></summary>
@@ -164,12 +170,12 @@ Set `LANGFUSE_TRACING_ENABLED=false` to disable tracing without removing the key
 |---------|------|
 | `ph-advisor TEL` | Analyse one stock (also: `python -m ph_stocks_advisor.main TEL`) |
 | `ph-advisor SM BDO TEL` | Analyse several sequentially |
-| `ph-advisor SM --pdf` / `--html` / `--html --pdf` | Export alongside terminal output (`-o report.pdf` for a custom path) |
+| `ph-advisor SM --pdf` / `--html` / `--html --pdf` | Export alongside terminal output (`-o report.pdf` for a custom path; with both flags each file keeps its own extension) |
 | `ph-advisor-pdf MREIT` | Export the latest **saved** report to PDF (`--id 3` for a specific one, `-o` for a path) |
 | `ph-advisor-html MREIT` | Same, to HTML |
 | `ph-advisor-web` | Web UI on http://127.0.0.1:5000 (`--port`, `--host 0.0.0.0`, `--debug` for the Flask dev server) |
 
-**Web UI** — enter a symbol, the analysis runs in the background, and each workflow step (validation, data fetching, agent execution, consolidation, saving) streams to the browser in real time via **Server-Sent Events** (`/stream/<task_id>`, backed by Redis Pub/Sub; polling fallback at `/status/<task_id>`). The finished report renders in place.
+**Web UI** — enter a symbol, the analysis runs in the background, and each workflow step (validation, data fetching, agent execution, consolidation, saving) streams to the browser in real time via **Server-Sent Events** (`/stream/<task_id>`, backed by Redis Pub/Sub; polling fallback at `/status/<task_id>`). When a run finishes, the tracker marks it complete and links to its report. When sign-in is enabled, `/stream` and `/status` require it.
 
 **Public endpoints** (no authentication — used by guests, PWA shell, Docker healthchecks, and monitoring):
 
@@ -185,10 +191,10 @@ Set `LANGFUSE_TRACING_ENABLED=false` to disable tracing without removing the key
 
 ```bash
 curl -s http://localhost:5180/version
-# {"version":"2.1.8","asset_rev":"9f39825ba8"}
+# {"version":"X.Y.Z","asset_rev":"9f39825ba8"}
 ```
 
-The version shown always equals the git tag and the published image tag — see [09 · CI/CD & versioning](#09--cicd--versioning).
+For the published GHCR images the version shown always equals the git tag and the image tag — see [09 · CI/CD & versioning](#09--cicd--versioning).
 
 ## 05 · How analysis works
 
@@ -197,7 +203,7 @@ The version shown always equals the git tag and the published image tag — see 
 - A report is **fresh** if generated after the **most recent trading-day 3:00 PM PHT close**. Weekends roll back to Friday's close — a report generated Friday 4 PM stays fresh through the weekend and Monday until 3 PM.
 - **No new analyses run while the market is open.** During the session the newest report is served with a "refreshes after the 3 PM close" note; only when *no* report exists does the request return a "come back after the close" response.
 - Outside market hours — before 9 AM, after 3 PM, and all weekend — a stale or missing report triggers a fresh run. When a signed-in user clicks a stale report (from their analysed chips or recent sidebar) and conditions permit a fresh run (market closed and daily quota available), a new analysis is dispatched automatically with a live status banner and queue progress instead of displaying the outdated report; if the market is open or the user's daily quota is exhausted, the last saved report is shown with an explanatory note.
-- **Concurrent requests for the same symbol produce exactly one run**: an atomic Redis claim admits one dispatch; everyone else joins the same task id and streams its live progress — same result, no duplicate LLM spend.
+- **Concurrent requests for the same symbol produce exactly one run**: an atomic Redis claim admits one dispatch; everyone else joins the same task id and streams its live progress — same result, no duplicate LLM spend. (Runs on a customer's own API key are the exception: they are deduplicated per user and provider, so one customer's key never pays for another's request.)
 - Holidays are not yet in the calendar (weekends only); PSE non-trading dates can be added to `NON_TRADING_DATES` in `infra/trading_calendar.py`.
 
 **Verdict score** — the consolidator judges each dimension against an explicit rubric and emits per-dimension sub-scores (0–100). The final score is a **deterministic weighted average** — the LLM never does the arithmetic — and drives the report's Avoid ↔ Buy meter (marker at `score%`):
@@ -220,8 +226,8 @@ Labels are deliberately framed for a **buy decision** — the app never assumes 
 
 | Type | Value | Rate limit | Cache bypass | Per-stock cooldown |
 |------|-------|------------|--------------|--------------------|
-| **Normal** | `0` | 5 analyses/day (`DAILY_ANALYSIS_LIMIT`) | No — fresh cached reports are served | Once per stock per trading day (resets 3:00 PM PHT) |
-| **Elevated** | `1` | Unlimited | Yes — can re-analyse | Once per stock per trading day (resets 3:00 PM PHT) |
+| **Normal** | `0` | 5 analyses/day (`DAILY_ANALYSIS_LIMIT`); unlimited with an own API key | No — fresh cached reports are served | Once per stock per trading day (resets 3:00 PM PHT) |
+| **Elevated** | `1` | Unlimited | No — asking again while the report is fresh returns **429** | Once per stock per trading day (resets 3:00 PM PHT) |
 
 All new users start as **Normal**. An administrator promotes via Adminer (`http://<host>:5181`, Postgres credentials, edit `users.user_type`). The type is read from the database on each login, cannot be self-changed, and login upserts never overwrite it.
 
@@ -282,6 +288,15 @@ GOOGLE_CLIENT_SECRET=<your-google-client-secret>
 | `/api/portfolio-analyse/<symbol>` | `POST` | Trigger portfolio analysis (async Celery task) |
 | `/api/portfolio-report/<symbol>` | `GET` | Retrieve the latest portfolio advisory |
 
+**Your own API key (BYOK)** — any signed-in user can connect an OpenAI or Anthropic key from the **API Keys** dialog; see [11 · Security](#11--security) for how it is stored.
+
+| API endpoint | Method | Description |
+|-------------|--------|-------------|
+| `/api/llm-keys` | `GET` / `POST` | List saved keys (masked) / verify and save a key |
+| `/api/llm-keys/preference` | `PUT` | Choose which saved key to use, or the app's |
+| `/api/llm-keys/<provider>` | `DELETE` | Remove a saved key |
+| `/cancel/<task_id>` | `POST` | Cancel a running analysis (any signed-in user following it) |
+
 ## 07 · Configuration
 
 All settings live in `.env` (see [.env.example](.env.example)). At least one LLM key is required — `OPENAI_API_KEY` for the default provider, or `ANTHROPIC_API_KEY` when any agent uses an `anthropic` spec. `MCP_SERVER_URL` is required for analyses — all market-data calls dispatch through the MCP server, with no in-process fallback.
@@ -299,10 +314,11 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `LLM_PROVIDER` | No | `openai` | Default provider (`openai` or `anthropic`) when an agent spec omits one |
 | `LLM_TEMPERATURE` | No | `0.2` | Sampling temperature. **Omitted for Anthropic** (Opus 4.8 / Sonnet 5 reject a caller-set value) and, by default, for OpenAI too — only sent to OpenAI when `OPENAI_SEND_TEMPERATURE=true`. Alias: `OPENAI_TEMPERATURE` |
 | `OPENAI_SEND_TEMPERATURE` | No | `false` | Forward `LLM_TEMPERATURE` to OpenAI. Keep off for gpt-6 / o-series models (they accept only the default temperature and 400 otherwise); set `true` for models that support it (e.g. gpt-4o) |
-| `LLM_MAX_TOKENS` | No | `4096` | Max output tokens applied to Anthropic models (OpenAI ignores) |
-| `OPENAI_MODEL_LARGE` | No | `gpt-4o` | OpenAI large tier (falls back to `OPENAI_MODEL` if set) |
+| `LLM_MAX_TOKENS` | No | `8192` | Max output tokens applied to Anthropic models (OpenAI ignores) |
+| `OPENAI_MODEL_LARGE` | No | `gpt-4o` (Compose and Azure: `gpt-4o-mini`) | OpenAI large tier. Falls back to `OPENAI_MODEL`, which Compose and the Azure template set to `gpt-4o-mini` |
 | `OPENAI_MODEL_MEDIUM` | No | `gpt-4o-mini` | OpenAI medium tier |
 | `OPENAI_MODEL_SMALL` | No | `gpt-4o-mini` | OpenAI small tier (falls back to `OPENAI_MINI_MODEL` if set) |
+| `OPENAI_MODEL` / `OPENAI_MINI_MODEL` | No | `gpt-4o-mini` | Legacy names, used only as fallbacks for the large / small tiers |
 | `ANTHROPIC_MODEL_LARGE` | No | `claude-opus-4-8` | Anthropic large tier |
 | `ANTHROPIC_MODEL_MEDIUM` | No | `claude-sonnet-5` | Anthropic medium tier |
 | `ANTHROPIC_MODEL_SMALL` | No | `claude-haiku-4-5` | Anthropic small tier |
@@ -316,12 +332,13 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `SQLITE_PATH` | No | `reports.db` | Path to the SQLite database file |
 | `POSTGRES_DSN` | No | `postgresql://localhost:5432/ph_advisor` | PostgreSQL connection string |
 | `POSTGRES_USER` | No | `ph_advisor` | Postgres user (Docker Compose only) |
-| `POSTGRES_PASSWORD` | No | `ph_advisor` | Postgres password (Docker Compose only) |
+| `POSTGRES_PASSWORD` | Compose | — | Postgres password. Docker Compose refuses to start without it |
 | `POSTGRES_DB` | No | `ph_advisor` | Postgres database name (Docker Compose only) |
-| `POSTGRES_PORT` | No | `5432` | Host port for Postgres (Docker Compose only) |
+| `POSTGRES_PORT` | No | `5182` | Host port for Postgres — only when the commented-out `ports` block in `docker-compose.yml` is enabled |
 | `DRAGONFI_BASE_URL` | No | `https://api.dragonfi.ph/api/v2` | DragonFi API base URL |
 | `PSE_EDGE_BASE_URL` | No | `https://edge.pse.com.ph` | PSE EDGE base URL |
 | `TRADINGVIEW_SCANNER_URL` | No | `https://scanner.tradingview.com/philippines/scan` | TradingView scanner endpoint |
+| `BSP_BASE_URL` | No | `https://www.bsp.gov.ph` | Bangko Sentral ng Pilipinas base URL |
 | `HTTP_TIMEOUT` | No | `15` | HTTP request timeout (seconds) |
 | `TIMEZONE` | No | `Asia/Manila` | IANA timezone or UTC/GMT offset (e.g. `Asia/Manila`, `UTC+8`, `GMT-5`) |
 | `OUTPUT_DIR` | No | _(empty — cwd)_ | Base directory for exported PDF/HTML files |
@@ -337,13 +354,13 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `CATALYST_DAY_CHANGE_PCT` | No | `0.5` | Daily % change to trigger momentum catalyst |
 | `CATALYST_NEAR_HIGH_PCT` | No | `5` | % gap to 52-week high for "near high" catalyst |
 | `REDIS_URL` | No | `redis://localhost:6379/0` | Redis connection URL (broker + result backend for Celery) |
-| `REDIS_PORT` | No | `6379` | Host port for Redis (Docker Compose only) |
+| `REDIS_PORT` | No | `5183` | Host port for Redis — only when the commented-out `ports` block in `docker-compose.yml` is enabled |
 | `MCP_SERVER_URL` | **Yes** | _(empty)_ | URL of the MCP server (e.g. `http://mcp:8000/mcp/` from sibling containers, `http://localhost:5184/mcp/` from the host). All market-data calls dispatch through it — an unset value raises `MCPNotConfiguredError` on the first data call |
-| `MCP_PORT` | No | `8000` | Port the MCP server listens on **inside the container** |
+| `MCP_HOST` / `MCP_PORT` | No | `0.0.0.0` / `8000` | Address the MCP server listens on. Compose fixes both; set them when running `ph-advisor-mcp` yourself |
 | `MCP_HOST_PORT` | No | `5184` | Host port mapped to the MCP container (Docker Compose only) |
 | `MCP_CONNECT_TIMEOUT` | No | `60` | Seconds to wait for the MCP session to initialise |
 | `MCP_REQUEST_TIMEOUT` | No | `60` | Seconds to wait for a single MCP tool response |
-| `LOG_LEVEL` | No | `INFO` | Root log level for every Python service (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
+| `LOG_LEVEL` | No | `INFO` | Root log level for the CLI, web, worker and MCP processes (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
 | `WEB_PORT` | No | `5180` | Host port for the Flask web UI (Docker Compose only) |
 | `ADMIN_PORT` | No | `5181` | Host port for the Adminer database UI (Docker Compose only; log in with the Postgres credentials) |
 | `ENTRA_CLIENT_ID` | No | — | Microsoft Entra ID application (client) ID (enables login) |
@@ -366,13 +383,13 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `SCORE_WEIGHT_CONTROVERSY` | No | `0.15` | Weight of the controversy sub-score |
 | `SCORE_WEIGHT_SENTIMENT` | No | `0.15` | Weight of the sentiment sub-score (weights are normalised by their sum) |
 | `BUY_SCORE_THRESHOLD` | No | `60` | Score at/above which the derived binary verdict is BUY |
-| `FLASK_SECRET_KEY` | No | _(dev placeholder)_ | Flask session encryption key (also keys the verification-code and decoy-credential HMACs) |
-| `DAILY_ANALYSIS_LIMIT` | No | `5` | Max successful first-time analyses per user per trading day (failed queries not counted; resets 3:00 PM PHT / 07:00 UTC) |
+| `FLASK_SECRET_KEY` | No | _(dev placeholder)_ | Flask session signing key (also keys the HMACs of emailed codes). With sign-in enabled the app refuses to start on a missing or published placeholder value |
+| `DAILY_ANALYSIS_LIMIT` | No | `5` | Max analyses a Normal user can start per day. Failed runs are refunded, cached reports are free, and the count resets every calendar day at 3:00 PM PHT (07:00 UTC) |
 | `LANGFUSE_PUBLIC_KEY` | No | — | Langfuse public key (enables LLM tracing with the secret key) |
 | `LANGFUSE_SECRET_KEY` | No | — | Langfuse secret key |
 | `LANGFUSE_HOST` | No | `https://cloud.langfuse.com` | Langfuse host URL |
 | `LANGFUSE_TRACING_ENABLED` | No | `true` | Set `false` to disable tracing even when keys are present |
-| `LANGFUSE_TRACING_ENVIRONMENT` | No | `development` | Environment label attached to traces (e.g. `production`, `ci`) |
+| `LANGFUSE_TRACING_ENVIRONMENT` | No | `development` (prod compose and Azure: `production`) | Environment label attached to traces (e.g. `production`, `ci`) |
 | `OTEL_ENV` | No | `dev` | `deployment.environment` resource attribute (OpenTelemetry overlay only) |
 | `OTEL_BOOTSTRAP` | No | `1` | When `1`, the OTel overlay pip-installs instrumentation at container start; `0` once baked into the image |
 | `OTEL_GRPC_PORT` | No | `6182` | Host port for the OTel Collector OTLP/gRPC receiver |
@@ -384,15 +401,17 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `GRAFANA_USER` | No | `admin` | Grafana admin username |
 | `GRAFANA_PASSWORD` | No | `admin` | Grafana admin password |
 | `WEB_WORKERS` | No | `4` | Gunicorn worker processes |
-| `WEB_WORKER_CLASS` | No | `gevent` (compose: `ph_stocks_advisor.web.worker.GeventWorkerNoSSL`) | Gunicorn worker class. Compose uses a custom gevent worker that skips SSL monkey-patching (avoids a Py 3.12 + OpenSSL ≥ 3.5 recursion bug) |
+| `WEB_WORKER_CLASS` | No | `ph_stocks_advisor.web.worker.GeventWorkerNoSSL` | Gunicorn worker class. The default is a gevent worker that skips SSL monkey-patching (avoids a recursion bug on Python ≥ 3.12 with OpenSSL ≥ 3.5) |
 | `WEB_WORKER_CONNECTIONS` | No | `1000` | Max simultaneous connections per gevent worker |
 | `WEB_THREADS` | No | `2` | Threads per Gunicorn worker (only with the `gthread` worker class) |
 | `WEB_TIMEOUT` | No | `120` | Gunicorn worker timeout in seconds |
 | `PG_POOL_MIN` | No | `2` | Minimum PostgreSQL connections in pool |
 | `PG_POOL_MAX` | No | `5` | Maximum PostgreSQL connections in pool |
-| `REDIS_MAX_CONNECTIONS` | No | `10` | Maximum connections in the shared Redis pool |
+| `REDIS_MAX_CONNECTIONS` | No | `10` | Maximum connections in each of a process's two Redis pools (app data and web sessions) |
 | `CELERY_CONCURRENCY` | No | `4` | Celery worker concurrency (prefork processes) |
-| `APP_IMAGE` | No | `ghcr.io/OWNER/agentic-ph-stocks-advisor:latest` | App Docker image for `docker-compose.prod.yml` |
+| `APP_IMAGE` | No | `ghcr.io/phdwight/agentic-ph-stocks-advisor:latest` | App Docker image for `docker-compose.prod.yml` |
+| `COMPOSE_PROFILES` | No | — | Set to `tunnel` to start the Cloudflare Tunnel connector in `docker-compose.prod.yml` |
+| `CLOUDFLARED_TUNNEL_TOKEN` | Tunnel | — | Token for that connector |
 
 </details>
 
@@ -404,7 +423,7 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 mkdir -p ~/ph-stocks-advisor && cd ~/ph-stocks-advisor
 
 # 1. Copy docker-compose.prod.yml from the repo (or download it)
-curl -fsSL https://raw.githubusercontent.com/<owner>/agentic-ph-stocks-advisor/main/docker-compose.prod.yml \
+curl -fsSL https://raw.githubusercontent.com/phdwight/agentic-ph-stocks-advisor/main/docker-compose.prod.yml \
   -o docker-compose.prod.yml
 
 # 2. Create .env
@@ -415,8 +434,7 @@ FLASK_SECRET_KEY=<random-secret>
 # Passkey sign-in (binds to your public domain)
 WEBAUTHN_RP_ID=your.domain.com
 WEBAUTHN_ORIGIN=https://your.domain.com
-WEBAUTHN_RP_NAME=PH Stock Advisor AI
-APP_IMAGE=ghcr.io/<owner>/agentic-ph-stocks-advisor:latest
+WEBAUTHN_RP_NAME="PH Stock Advisor AI"
 EOF
 
 # 3. Log in to GHCR (only needed for private repos)
@@ -431,29 +449,29 @@ To update: `docker compose -f docker-compose.prod.yml pull && docker compose -f 
 <details>
 <summary><b>Azure Container Apps (Bicep IaC)</b></summary>
 
-Deploy to **Azure Container Apps** with managed PostgreSQL and Redis. All infrastructure is defined as code via Bicep.
+Deploy to **Azure Container Apps** with managed PostgreSQL. All infrastructure is defined as code via Bicep.
 
 | Azure service | Role |
 |---------------|------|
 | **Container Registry** | Stores the Docker image |
-| **Container Apps — web** | Flask web UI (HTTPS, auto-scaling) |
-| **Container Apps — worker** | Celery worker (scales with queue depth) |
-| **Container Apps — admin** | Adminer database UI (HTTPS) |
-| **Database for PostgreSQL** | Flexible Server (Burstable B1ms, 32 GB) |
-| **Cache for Redis** | Basic C0 (TLS only) |
+| **Container Apps — web** | Flask web UI (public HTTPS, scales with HTTP load, down to zero) |
+| **Container Apps — worker** | Celery worker (always at least one replica) |
+| **Container Apps — mcp** | MCP data server (internal only) |
+| **Container Apps — redis** | Redis container, internal only and not persisted |
+| **Database for PostgreSQL** | Flexible Server 16 (Burstable B1ms, 32 GB) |
 | **Log Analytics** | Container logs & monitoring |
 
-Prerequisites: [Azure CLI](https://aka.ms/install-az-cli) logged in (`az login`), Docker running, `OPENAI_API_KEY` in `.env`.
+Prerequisites: [Azure CLI](https://aka.ms/install-az-cli) logged in (`az login`), Docker running, and an LLM key plus a random `FLASK_SECRET_KEY` in `.env`.
 
 ```bash
 export AZURE_PG_PASSWORD='<strong-password>'
-./infra/azure/deploy.sh              # first-time: infra + build + push + update apps
+./infra/azure/deploy.sh              # full: infra → build & push image → apps
 ./infra/azure/deploy.sh --update     # rebuild image & redeploy (skips infra)
 ./infra/azure/deploy.sh --infra-only # provision infrastructure only
 ./infra/azure/teardown.sh            # destroy everything (--yes to skip confirmation)
 ```
 
-The deploy script creates a resource group (`ph-stocks-advisor-rg` in `southeastasia`), provisions all resources via Bicep, builds and pushes the web image to ACR, updates the Container Apps, and prints the public HTTPS URL.
+The deploy script creates a resource group (`ph-stocks-advisor-rg` in `southeastasia`), provisions the infrastructure via Bicep, builds and pushes the image to ACR, creates or updates the Container Apps, and prints the public HTTPS URL. Sign-in, email, Langfuse and Anthropic settings are taken from `.env` too — see [infra/azure/README.md](infra/azure/README.md). There is no database UI on Azure; use `psql` to change `users.user_type`.
 
 Customisation via env vars before running `deploy.sh`:
 
@@ -473,6 +491,7 @@ Customisation via env vars before running `deploy.sh`:
 | `pgSkuName` / `pgSkuTier` | B1ms / Burstable | B1ms / Burstable | D2ds_v5 / GeneralPurpose |
 | `webCpu` / `webMemory` | 0.25 / 0.5Gi | 0.5 / 1Gi | 2 / 4Gi |
 | `workerCpu` / `workerMemory` | 0.25 / 0.5Gi | 0.5 / 1Gi | 1 / 2Gi |
+| `mcpCpu` / `mcpMemory` | 0.25 / 0.5Gi | 0.5 / 1Gi | 1 / 2Gi |
 | `redisCpu` / `redisMemory` | 0.25 / 0.5Gi | 0.25 / 0.5Gi | 0.5 / 1Gi |
 | `redisMaxMemory` | 64mb | 128mb | 512mb |
 | `webWorkers` | 1 | 2 | 4 |
@@ -481,12 +500,14 @@ Customisation via env vars before running `deploy.sh`:
 | `celeryConcurrency` | 2 | 4 | 4 |
 | `webMaxReplicas` | 1 | 3 | 10 |
 | `workerMaxReplicas` | 1 | 3 | 10 |
-| **Est. monthly cost** | **~$100** | **~$176** | **~$340** |
+
+The worker, MCP and Redis apps and the database run continuously in every tier; estimate the cost with the [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/).
 
 ```bash
 # Small tier (~1K users)
 az deployment group create ... --parameters main.bicepparam \
   --parameters webCpu='0.5' webMemory='1Gi' workerCpu='0.5' workerMemory='1Gi' \
+    mcpCpu='0.5' mcpMemory='1Gi' \
     redisMaxMemory='128mb' webWorkers='2' pgPoolMax='10' redisMaxConnections='20' \
     celeryConcurrency='4' webMaxReplicas=3 workerMaxReplicas=3
 
@@ -494,6 +515,7 @@ az deployment group create ... --parameters main.bicepparam \
 az deployment group create ... --parameters main.bicepparam \
   --parameters pgSkuName='Standard_D2ds_v5' pgSkuTier='GeneralPurpose' \
     webCpu='2' webMemory='4Gi' workerCpu='1' workerMemory='2Gi' \
+    mcpCpu='1' mcpMemory='2Gi' \
     redisCpu='0.5' redisMemory='1Gi' redisMaxMemory='512mb' \
     webWorkers='4' pgPoolMax='20' redisMaxConnections='50' \
     celeryConcurrency='4' webMaxReplicas=10 workerMaxReplicas=10
@@ -507,12 +529,12 @@ Two GitHub Actions workflows follow a **develop → main** promotion strategy:
 
 | Workflow | Trigger | Jobs | Deploys? |
 |----------|---------|------|----------|
-| `develop-ci.yml` | push to `develop` | Lint, type-check, unit tests, integration tests | No |
-| `main-ci-cd.yml` | push to `main` (+ manual dispatch) | Same checks → **auto version bump & tag** → build & push the GHCR image → deploy | Yes |
+| `develop-ci.yml` | push to `develop`, PRs into it | Lint, type-check, unit tests, integration tests | No |
+| `main-ci-cd.yml` | push to `main`, PRs into it, manual dispatch | Same checks; on a push also **auto version bump & tag** → build & push the GHCR image → deploy | On push only |
 
-Quality gates on every push/PR: **Ruff** (lint + format), **Pyright** (basic mode), **unit tests** (no secrets needed), **integration tests** (real LLM calls, only when the `OPENAI_API_KEY` secret is available). Builds are **path-gated**: the app image rebuilds only when its build inputs change (`Dockerfile`, `.dockerignore`, `requirements.txt`, `pyproject.toml`, `ph_stocks_advisor/**`, `ph_stocks_mcp/**`); deploy jobs run only when the image was rebuilt or `docker-compose.prod.yml` changed — docs/test-only merges skip the build entirely. The repository accepts **merge commits only** (squash/rebase disabled) so `develop` and `main` histories never diverge.
+Quality gates on every push/PR: **Ruff** (lint + format), **Pyright** (basic mode), **unit tests** (no secrets needed), an **integration tests** job (reserved for real LLM calls; no test carries the marker yet, so it passes with nothing to run). Builds are **path-gated**: the app image rebuilds only when its build inputs change (`Dockerfile`, `.dockerignore`, `requirements.txt`, `pyproject.toml`, `ph_stocks_advisor/**`, `ph_stocks_mcp/**`); deploy jobs run only when the image was rebuilt or `docker-compose.prod.yml` changed — docs/test-only merges skip the build entirely. The repository accepts **merge commits only** (squash/rebase disabled) so `develop` and `main` histories never diverge.
 
-**Automatic versioning** — three things stay in lockstep on every merge to `main`: the version the running app reports, the git tag, and the published image tag. There is no manual bump.
+**Automatic versioning** — three things stay in lockstep on every merge to `main`: the version the running app reports, the git tag, and the published GHCR image tag. There is no manual bump. (The Azure job builds its own image from the committed source, so it reports the `pyproject.toml` floor version.)
 
 - **Source of truth: git tags (`vX.Y.Z`).** `pyproject.toml` keeps a committed version that acts as the *floor* (seeds the first release; keeps local/offline builds working).
 - The `bump` job computes `next = max(latest tag patch+1, pyproject floor)` and pushes **only an annotated tag** — never a commit. Idempotent; works with the stock `GITHUB_TOKEN`.
@@ -529,7 +551,7 @@ Quality gates on every push/PR: **Ruff** (lint + format), **Pyright** (basic mod
 <details>
 <summary><b>Deployment targets, GitHub secrets & variables</b></summary>
 
-Two deployment targets run in parallel after images are published; each is auto-detected from which secrets are configured — enable one, both, or neither:
+Two deployment targets are available. Azure builds its own image as soon as the checks pass; SSH waits for the GHCR image. Each is auto-detected from which secrets are configured — enable one, both, or neither:
 
 | Target | Triggered when | How it works |
 |--------|---------------|--------------|
@@ -538,12 +560,11 @@ Two deployment targets run in parallel after images are published; each is auto-
 
 | Secret | Used by | Required? | Purpose |
 |--------|---------|-----------|---------|
-| `OPENAI_API_KEY` | CI (both workflows) | Yes | LLM calls in integration tests |
+| `OPENAI_API_KEY` | CI (both workflows) | No | Reserved for future integration tests |
 | `LANGFUSE_PUBLIC_KEY` | CI (both workflows) | No | Langfuse tracing in integration tests |
 | `LANGFUSE_SECRET_KEY` | CI (both workflows) | No | Langfuse tracing in integration tests |
 | `LANGFUSE_HOST` | CI (both workflows) | No | Langfuse host (e.g. `https://cloud.langfuse.com`) |
 | `AZURE_CREDENTIALS` | `deploy-azure` job | For Azure | Service principal JSON (`az ad sp create-for-rbac --json-auth`) |
-| `TAVILY_API_KEY` | `deploy-azure` job | No | Web search (passed to Azure env vars) |
 | `DEPLOY_HOST` | `deploy-ssh` job | For SSH | Production server hostname or IP |
 | `DEPLOY_USER` | `deploy-ssh` job | For SSH | SSH username |
 | `DEPLOY_SSH_KEY` | `deploy-ssh` job | For SSH | SSH private key (e.g. `id_ed25519`) |
@@ -564,16 +585,16 @@ uv run ruff check .                          # lint (style + security rules)
 uv run ruff format --check .                 # formatting
 uv run pyright                               # type check (basic mode)
 uv run pytest tests/ -m "not integration"    # unit tests (fast, fully mocked, no API keys)
-uv run pytest tests/ -m "integration"        # integration tests (requires OPENAI_API_KEY)
+uv run pytest tests/ -m "integration"        # integration tests (none yet: pytest exits with code 5)
 ```
 
 | Test category | Marker | What it tests | LLM calls |
 |----------|--------|---------------|-----------|
 | **Unit** | _(default)_ | Deterministic logic, mocked LLMs, data models | Fully mocked |
 | **Trajectory** | _(default)_ | Agent step sequences (which nodes ran, prompt content, call order) | Fully mocked |
-| **Integration** | `@pytest.mark.integration` | End-to-end with real LLM calls | Real API calls |
+| **Integration** | `@pytest.mark.integration` | End-to-end with real LLM calls (none yet) | Real API calls |
 
-Trajectory tests assert on the **steps** the agent took — which data functions were called and with what arguments, whether the LLM got the right context, that the graph ran all expected nodes in order, and that invalid inputs short-circuit — instead of exact LLM output strings. Use `make_trajectory_tracker()` from `conftest.py` to instrument any agent. Unit and trajectory tests run in CI on every push; integration tests run only when secrets are available (push to `develop`, not fork PRs).
+Trajectory tests assert on the **steps** the agent took — which data functions were called and with what arguments, whether the LLM got the right context, that the graph ran all expected nodes in order, and that invalid inputs short-circuit — instead of exact LLM output strings. Use `make_trajectory_tracker()` from `conftest.py` to instrument any agent. Unit and trajectory tests run in CI on every push; integration tests run on pushes to `develop` or `main` and on PRs from this repository, not from forks.
 
 **Contributing** — the project uses the **`develop` → `main`** promotion flow: branch from `develop` (or commit directly for small changes), keep the quality gates green, open a PR into `main` (merge commits only). On merge, CI bumps, tags, builds, and publishes automatically — you never bump the version by hand except to raise the floor for a minor/major release.
 
@@ -614,7 +635,10 @@ infra/
 ph_stocks_advisor/
 ├── main.py                    # CLI entry point (ph-advisor)
 ├── web/                       # Flask web application + Celery worker
-│   ├── app.py                 #   Flask factory, routes, CLI (ph-advisor-web)
+│   ├── app.py                 #   Flask factory, CLI (ph-advisor-web)
+│   ├── *_routes.py            #   Routes: analysis, portfolio, llm_keys (BYOK), meta (version, PWA, health)
+│   ├── runtime.py             #   Redis in-flight locks and route dependencies
+│   ├── session_guard.py       #   Single active session per user
 │   ├── auth.py                #   Entra ID + Google OAuth2 authentication blueprint
 │   ├── passkey.py             #   WebAuthn passkey blueprint (register/login + signup codes)
 │   ├── rate_limit.py          #   Per-user daily analysis rate limiting (Redis)
@@ -624,36 +648,44 @@ ph_stocks_advisor/
 │   ├── worker.py              #   Custom Gunicorn gevent worker skipping SSL monkey-patch
 │   ├── templates/             #   Jinja2 HTML templates (base, index, login, report, history, offline…)
 │   └── static/                #   style.css, app.js (SSE), pwa.js + sw.js + icons/ (PWA),
-│                              #   passkey.js, portfolio.js, report-viz.js
+│                              #   nav.js, passkey.js, portfolio.js, llm-keys.js, report-viz.js
 ├── export/                    # Pluggable output formatters (Open/Closed)
-│   ├── formatter.py           #   OutputFormatter ABC, parse_sections(), export_cli()
+│   ├── formatter.py           #   OutputFormatter ABC, inspect_report_sections(), export_cli()
 │   ├── pdf.py                 #   PdfFormatter  (fpdf2, ph-advisor-pdf)
 │   └── html.py                #   HtmlFormatter (pure-Python, ph-advisor-html)
 ├── agents/
 │   ├── specialists.py         # 6 specialist agent classes (data via MCP tools)
 │   ├── consolidator.py        # Consolidator agent
 │   ├── portfolio.py           # Portfolio agent (personalised hold/accumulate/trim)
+│   ├── messages.py            # Text extraction from LLM replies
 │   └── prompts.py             # Prompt templates per agent
 ├── data/
 │   ├── models.py              # Pydantic data models & graph state
-│   ├── tools.py               # Façade — dispatches to MCP server or in-process services
+│   ├── tools.py               # Façade — every agent data call, via the MCP client
 │   ├── mcp_client.py          # Synchronous client for the MCP server
-│   ├── clients/               # DragonFi, PSE EDGE (×3 scrapers), TradingView, Tavily
+│   ├── clients/               # DragonFi, PSE EDGE (×3 scrapers), TradingView, BSP, Tavily
 │   ├── services/              # One domain service per analysis dimension
 │   └── analysis/              # Pure data analysis (candlestick patterns, no I/O)
 ├── graph/
 │   └── workflow.py            # LangGraph workflow & agent registry
 ├── infra/
 │   ├── config.py              # Settings, LLM / repository factory & Redis pool
+│   ├── user_keys.py           # Encrypted customer API keys (BYOK), API-key redaction
+│   ├── llm_errors.py          # Readable LLM auth / quota failure messages
 │   ├── email.py               # EmailSender protocol — ZeptoMail / console senders
 │   ├── logging.py             # Unified log formatter shared by every entry point
 │   ├── tracing.py             # Langfuse callback config (optional, no-op when disabled)
 │   ├── repository*.py         # Repository ABC + SQLite / PostgreSQL implementations
 │   └── trading_calendar.py    # PSE session calendar (market hours, close cutoffs)
-└── memory/                    # Long-term project memory (Copilot context store)
 ph_stocks_mcp/                     # MCP server exposing the data tools
-└── server.py                  #   FastMCP server wiring (entry: ph-advisor-mcp)
-tests/                             # Unit, trajectory & integration tests (see conftest.py)
+├── __main__.py                #   Entry point (ph-advisor-mcp)
+└── server.py                  #   MCPServer tool definitions
+tests/                             # Unit & trajectory tests (see conftest.py)
+docs/                              # Onboarding guide, high-level design, reference cards
+AGENTS.md                          # Rules for coding agents working in this repo
+langgraph.json                     # LangGraph Studio entry point
+.env.example                       # Template for .env
+pyproject.toml, requirements.txt   # Package metadata, locked dependencies
 ```
 
 </details>
@@ -720,7 +752,7 @@ and is summarised here:
   which can misread data, omit material facts, and produce confident-sounding
   statements that are false. Output is not reviewed by a human before you see it.
 - **Third-party data, not guaranteed.** Market data comes from third parties
-  (DragonFi, PSE EDGE, TradingView, Tavily) and may be delayed, incomplete,
+  (DragonFi, PSE EDGE, TradingView, BSP, Tavily) and may be delayed, incomplete,
   inaccurate, or unavailable. Prices are **not real-time** and reports are cached
   per trading day — never use them for trade execution or timing.
 - **No warranty, limited liability.** Consistent with the Apache 2.0 licence,
@@ -773,7 +805,7 @@ This project builds on work by others:
 | | |
 |---|---|
 | [LangGraph](https://github.com/langchain-ai/langgraph) / [LangChain](https://github.com/langchain-ai/langchain) | Multi-agent orchestration and LLM abstraction |
-| [Model Context Protocol](https://modelcontextprotocol.io) | The data-tool boundary (FastMCP server) |
+| [Model Context Protocol](https://modelcontextprotocol.io) | The data-tool boundary (`MCPServer` from the `mcp` SDK) |
 | [OpenAI](https://openai.com) · [Anthropic](https://anthropic.com) | Language models behind the agents |
 | [DragonFi](https://dragonfi.ph) | Primary PSE market data |
 | [PSE EDGE](https://edge.pse.com.ph) | Official exchange disclosures, registry, and financial reports |
@@ -788,7 +820,7 @@ Exchange is implied.
 # Repository Root Blueprint (EGM Contract)
 
 ## System Overview
-Agentic PH Stocks Advisor is a multi-agent Philippine Stock Exchange (PSE) equity analysis platform built on LangGraph, LangChain (OpenAI and Anthropic), FastMCP, Flask, Celery, Redis, and PostgreSQL/SQLite. A symbol-validation node gates parallel fan-out across six domain-specific specialist agents (`PriceAgent`, `DividendAgent`, `MovementAgent`, `ValuationAgent`, `ControversyAgent`, `SentimentAgent`) that retrieve market data over Streamable HTTP from the `ph_stocks_mcp` server (`DragonFi`, `PSE EDGE`, `TradingView`, `Tavily`), followed by a `ConsolidatorAgent` that computes a deterministic weighted 0–100 verdict score and binary `BUY` / `NOT BUY` verdict. Analyses are accessible via CLI (`ph-advisor`, `ph-advisor-pdf`, `ph-advisor-html`), a Gunicorn/gevent Flask web application (`ph-advisor-web`) with SSE progress streaming and OAuth2/WebAuthn/OTP authentication, and on-demand elevated-user portfolio advisories (`PortfolioAgent`).
+Agentic PH Stocks Advisor is a multi-agent Philippine Stock Exchange (PSE) equity analysis platform built on LangGraph, LangChain (OpenAI and Anthropic), the `mcp` SDK, Flask, Celery, Redis, and PostgreSQL/SQLite. A symbol-validation node gates parallel fan-out across six domain-specific specialist agents (`PriceAgent`, `DividendAgent`, `MovementAgent`, `ValuationAgent`, `ControversyAgent`, `SentimentAgent`) that retrieve market data over Streamable HTTP from the `ph_stocks_mcp` server (`DragonFi`, `PSE EDGE`, `TradingView`, `BSP`, `Tavily`), followed by a `ConsolidatorAgent` that computes a deterministic weighted 0–100 verdict score and binary `BUY` / `NOT BUY` verdict. Analyses are accessible via CLI (`ph-advisor`, `ph-advisor-pdf`, `ph-advisor-html`), a Gunicorn/gevent Flask web application (`ph-advisor-web`) with SSE progress streaming and OAuth2/WebAuthn/OTP authentication, and on-demand elevated-user portfolio advisories (`PortfolioAgent`).
 
 ## Subdirectories & System Boundaries
 - **ph_stocks_advisor**: [./ph_stocks_advisor/README.md](./ph_stocks_advisor/README.md) - Core application package containing the `ph-advisor` CLI entry point (`main.py`) and six subsystem packages:
@@ -798,21 +830,21 @@ Agentic PH Stocks Advisor is a multi-agent Philippine Stock Exchange (PSE) equit
   - **graph**: [./ph_stocks_advisor/graph/README.md](./ph_stocks_advisor/graph/README.md) - LangGraph `StateGraph` orchestration (`build_graph`, `run_analysis`, `AGENT_REGISTRY`, `GraphState`).
   - **infra**: [./ph_stocks_advisor/infra/README.md](./ph_stocks_advisor/infra/README.md) - Environment-backed `Settings`, LLM/Redis/DB factories, PostgreSQL/SQLite `AbstractReportRepository` implementations, ZeptoMail/console email delivery, Langfuse tracing, and PSE trading calendar.
   - **web**: [./ph_stocks_advisor/web/README.md](./ph_stocks_advisor/web/README.md) - Flask web application (`create_app`), Entra/Google/Passkey authentication blueprints, Redis SSE streaming, atomic Lua rate limiting, Celery tasks, and [static](./ph_stocks_advisor/web/static/README.md) frontend JS modules.
-- **ph_stocks_mcp**: [./ph_stocks_mcp/README.md](./ph_stocks_mcp/README.md) - FastMCP server package (`ph-advisor-mcp`) exposing PSE symbol validation and domain data services over Streamable HTTP.
+- **ph_stocks_mcp**: [./ph_stocks_mcp/README.md](./ph_stocks_mcp/README.md) - `MCPServer` package (`ph-advisor-mcp`) exposing PSE symbol validation and domain data services over Streamable HTTP.
 - **infra**: [./infra/README.md](./infra/README.md) - Cloud infrastructure blueprint rolling up [./infra/azure/README.md](./infra/azure/README.md) (Azure Bicep templates and `deploy.sh`/`teardown.sh` operational scripts).
 - **docs**: [./docs/README.md](./docs/README.md) - Architecture onboarding guides, high-level design documentation, and reference cards.
 
 ## Global Invariants
-- **Canonical Symbol Normalization** (`[ph_stocks_advisor/main.py:_analyse_single]`, `[ph_stocks_advisor/graph/workflow.py:run_analysis]`, `[ph_stocks_advisor/data/services/*.py]`): All stock symbols are normalized via `.upper().replace('.PS', '')` before validation, external API requests, caching, or database persistence.
+- **Canonical Symbol Normalization** (`[ph_stocks_advisor/main.py:_analyse_single]`, `[ph_stocks_advisor/graph/workflow.py:run_analysis]`, `[ph_stocks_advisor/data/services/*.py]`): All stock symbols pass through `data/models.py:normalize_symbol()` (trim, upper-case, drop a `.PS` suffix) before validation, external API requests, caching, or database persistence.
 - **MCP Data Boundary & Error Prefix Contract** (`[ph_stocks_advisor/data/mcp_client.py:get_client]`, `[ph_stocks_mcp/server.py:_SYMBOL_NOT_FOUND_PREFIX]`): Specialist agents fetch market data exclusively through the MCP client (`MCP_SERVER_URL` required; no in-process fallback). `SymbolNotFoundError` across the MCP boundary is serialized with the `"SymbolNotFoundError: "` prefix so clients distinguish unlisted tickers from transient upstream outages (`SymbolValidationUnavailableError`).
 - **Deterministic REIT & Verdict Scoring** (`[ph_stocks_advisor/data/services/dividend.py:fetch_dividend_info]`, `[ph_stocks_advisor/agents/consolidator.py:ConsolidatorAgent._weighted_score]`): Philippine REIT status (`is_reit`) is resolved strictly from deterministic registry signals (DragonFi `isREIT` or PSE EDGE registry) and never inferred by the LLM. Failed/empty specialist dimensions in `state.data_gaps` have their sub-scores forced to `None`, the 0–100 final score is computed in Python as a normalized weighted average clamped to `[0, 100]`, and the binary `Verdict` (`BUY` vs `NOT BUY`) is derived deterministically against `Settings.buy_score_threshold`.
-- **PSE Trading-Session Cadence & In-Flight Deduplication** (`[ph_stocks_advisor/infra/trading_calendar.py:last_trading_close]`, `[ph_stocks_advisor/web/analysis_routes.py:register_analysis_routes]`, `[ph_stocks_advisor/web/rate_limit.py:_RESERVE_LUA]`): Report freshness and daily rate-limit keys roll over at the 15:00 PHT (UTC+8) trading-day close. New analyses are blocked during open market hours (09:00–15:00 PHT, HTTP 425), and concurrent web requests for the same ticker coalesce onto a single Celery task via atomic Redis `SET NX` on `analysis:inflight:<symbol>`.
-- **Authentication, Guest Recent-5 Gate, Consent, & Credential Safety** (`[ph_stocks_advisor/web/app.py:create_app]`, `[ph_stocks_advisor/web/analysis_routes.py:_is_recent_public_symbol]`, `[ph_stocks_advisor/web/passkey.py]`, `[ph_stocks_advisor/infra/repository.py:AbstractReportRepository.save_user]`): Startup aborts if `auth_enabled` is true with the default `flask_secret_key`; unauthenticated visitors when `auth_enabled` is true can only open cached reports for the 5 most recently analysed tickers (`list_recent_symbols(limit=5)`), while any older or unanalysed ticker requires sign-in (`401 login_required` on `POST /analyse`, `302` redirect to `/auth/login` on GET report/history routes); OTP verification codes are stored as HMAC-SHA256 digests and verified in constant time; login OTP passcodes expire after 1 minute, cannot be reused (enforced via server-side single-use consumption), and act as fallback whenever a passkey is not found for the account or on the current device; and initial user disclaimer consent (`disclaimer_version`, `disclaimer_accepted_at`) is write-once across subsequent sign-ins.
+- **PSE Trading-Session Cadence & In-Flight Deduplication** (`[ph_stocks_advisor/infra/trading_calendar.py:last_trading_close]`, `[ph_stocks_advisor/web/analysis_routes.py:register_analysis_routes]`, `[ph_stocks_advisor/web/rate_limit.py:_RESERVE_LUA]`): Report freshness rolls over at the 15:00 PHT (UTC+8) trading-day close; daily rate-limit keys roll over at 15:00 PHT every calendar day. New analyses are blocked during open market hours (09:00–15:00 PHT, HTTP 425), and concurrent web requests for the same ticker coalesce onto a single Celery task via atomic Redis `SET NX` on `analysis:inflight:<symbol>` (BYOK runs use a per-user, per-provider lock).
+- **Authentication, Guest Recent-5 Gate, Consent, & Credential Safety** (`[ph_stocks_advisor/web/app.py:create_app]`, `[ph_stocks_advisor/web/analysis_routes.py:_is_recent_public_symbol]`, `[ph_stocks_advisor/web/passkey.py]`, `[ph_stocks_advisor/infra/repository.py:AbstractReportRepository.save_user]`): Startup aborts if `auth_enabled` is true with a missing or published placeholder `flask_secret_key`; unauthenticated visitors when `auth_enabled` is true can only open cached reports for the 5 most recently analysed tickers (`list_recent_symbols(limit=5)`), while any older or unanalysed ticker requires sign-in (`401 login_required` on `POST /analyse`, `302` redirect to `/auth/login` on GET report/history routes); OTP verification codes are stored as HMAC-SHA256 digests and verified in constant time; login OTP passcodes expire after 1 minute, cannot be reused (enforced via server-side single-use consumption), and act as fallback whenever a passkey is not found for the account or on the current device; and initial user disclaimer consent (`disclaimer_version`, `disclaimer_accepted_at`) is write-once across subsequent sign-ins.
 
 ## Global Side Effects
-- **External Network & Market Data I/O** (`[ph_stocks_advisor/data/clients/*]`, `[ph_stocks_advisor/agents/*]`, `[ph_stocks_advisor/infra/email.py]`, `[ph_stocks_advisor/infra/tracing.py]`): Performs outbound HTTPS calls to OpenAI/Anthropic LLM APIs, DragonFi (`api.dragonfi.ph`), PSE EDGE (`edge.pse.com.ph`), TradingView Scanner, Tavily Web Search, Microsoft Entra ID / Google OAuth2 endpoints, ZeptoMail transactional email API, and Langfuse OpenTelemetry ingestion.
-- **Database Persistence (`reports`, `user_symbols`, `users`, `webauthn_credentials`, `holdings`, `portfolio_reports`)** (`[ph_stocks_advisor/infra/repository_postgres.py]`, `[ph_stocks_advisor/infra/repository_sqlite.py]`, `[ph_stocks_advisor/infra/repository_schema.py]`): Initializes and mutates relational tables and indexes in PostgreSQL (guarded by `pg_advisory_xact_lock(0x70485341)`) or local SQLite (`reports.db`).
-- **Redis State, Pub/Sub, & Broker Queues** (`[ph_stocks_advisor/web/app.py]`, `[ph_stocks_advisor/web/progress.py]`, `[ph_stocks_advisor/web/rate_limit.py]`): Reads and writes Flask server-side sessions, Celery task queues/results, SSE progress channels (`analysis:progress:<task_id>`, `analysis:state:<task_id>`), in-flight deduplication locks (`analysis:inflight:<symbol>`, `portfolio:inflight:<user_id>:<symbol>`), and atomic Lua rate-limit counters (`ratelimit:analyse:<user_id>:<YYYY-MM-DD>`).
+- **External Network & Market Data I/O** (`[ph_stocks_advisor/data/clients/*]`, `[ph_stocks_advisor/agents/*]`, `[ph_stocks_advisor/infra/email.py]`, `[ph_stocks_advisor/infra/tracing.py]`): Performs outbound HTTPS calls to OpenAI/Anthropic LLM APIs, DragonFi (`api.dragonfi.ph`), PSE EDGE (`edge.pse.com.ph`), TradingView Scanner, BSP (`www.bsp.gov.ph`), Tavily Web Search, Microsoft Entra ID / Google OAuth2 endpoints, ZeptoMail transactional email API, and Langfuse OpenTelemetry ingestion.
+- **Database Persistence (`reports`, `user_symbols`, `users`, `webauthn_credentials`, `holdings`, `portfolio_reports`, `user_llm_keys`, `user_llm_preferences`)** (`[ph_stocks_advisor/infra/repository_postgres.py]`, `[ph_stocks_advisor/infra/repository_sqlite.py]`, `[ph_stocks_advisor/infra/repository_schema.py]`): Initializes and mutates relational tables and indexes in PostgreSQL (guarded by `pg_advisory_xact_lock(0x70485341)`) or local SQLite (`reports.db`).
+- **Redis State, Pub/Sub, & Broker Queues** (`[ph_stocks_advisor/web/app.py]`, `[ph_stocks_advisor/web/progress.py]`, `[ph_stocks_advisor/web/rate_limit.py]`): Reads and writes Flask server-side sessions, Celery task queues/results, SSE progress channels (`analysis:progress:<task_id>`, `analysis:state:<task_id>`), in-flight deduplication locks and markers (`analysis:inflight:<symbol>`, `analysis:task:<task_id>`, `portfolio:inflight:<user_id>:<symbol>`, `portfolio:chain:<task_id>`), atomic Lua rate-limit counters (`ratelimit:analyse:<user_id>:<YYYY-MM-DD>`, `ratelimit:llm_key_verify:*`), single-session state (`auth:active_session:*`, `auth:revoked_sid:*`), and emailed-code guards (`auth:login_code:{used,attempts,cooldown}:*`, `auth:signup_code:cooldown:*`).
 - **Filesystem & Cloud Provisioning** (`[ph_stocks_advisor/export/formatter.py]`, `[infra/azure/deploy.sh]`, `[infra/azure/teardown.sh]`): Writes exported `.pdf` and `.html` reports to disk (`OUTPUT_DIR`) and provisions/updates/deletes Azure Resource Groups, Container Registry, PostgreSQL Flexible Server, and Container Apps when executing `infra/azure` scripts.
 
 ## System Verification

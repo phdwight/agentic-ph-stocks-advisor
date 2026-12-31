@@ -21,7 +21,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from ph_stocks_advisor.infra.config import DEFAULT_FLASK_SECRET_KEY, Settings, get_settings
+from ph_stocks_advisor.infra.config import PLACEHOLDER_FLASK_SECRET_KEYS, UNSET_PLACEHOLDER, Settings, get_settings
 from ph_stocks_advisor.infra.repository import (
     UserLlmKeyRecord,
     UserLlmPreferenceRecord,
@@ -164,7 +164,7 @@ def user_key_owner(user: dict[str, Any] | None) -> str | None:
 
 def _clean_secret(value: str | None) -> str:
     cleaned = (value or "").strip()
-    return "" if cleaned == "NOTSET" else cleaned
+    return "" if cleaned == UNSET_PLACEHOLDER else cleaned
 
 
 def _derive_fernet(settings: Settings | None = None) -> Fernet:
@@ -176,7 +176,7 @@ def _derive_fernet(settings: Settings | None = None) -> Fernet:
         raise ApiKeyEncryptionConfigError(
             "API key encryption is not configured on this server. Set API_KEY_ENCRYPTION_KEY or FLASK_SECRET_KEY."
         )
-    if not explicit and s.auth_enabled and secret_str == DEFAULT_FLASK_SECRET_KEY:
+    if not explicit and s.auth_enabled and secret_str in PLACEHOLDER_FLASK_SECRET_KEYS:
         raise ApiKeyEncryptionConfigError(
             "Cannot encrypt customer API keys with the default FLASK_SECRET_KEY placeholder. "
             "Set API_KEY_ENCRYPTION_KEY or a strong FLASK_SECRET_KEY."
