@@ -72,7 +72,7 @@ services:
       TAVILY_SEARCH_DEPTH: ${TAVILY_SEARCH_DEPTH:-basic}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     # Exposed on the host so external MCP clients (Claude Desktop, IDEs,
-    # curl, etc.) can connect at http://<host>:${MCP_HOST_PORT:-5184}/mcp/
+    # curl, etc.) can connect at http://<host>:${MCP_HOST_PORT:-5184}/mcp
     ports:
       - "${MCP_HOST_PORT:-5184}:8000"
     entrypoint: ["ph-advisor-mcp"]
@@ -128,7 +128,7 @@ services:
       # (default) so none is sent. Set true only for models that support it.
       OPENAI_SEND_TEMPERATURE: ${OPENAI_SEND_TEMPERATURE:-false}
       # ── MCP server (required — the advisor has no in-process fallback) ──
-      MCP_SERVER_URL: ${MCP_SERVER_URL:-http://mcp:8000/mcp/}
+      MCP_SERVER_URL: ${MCP_SERVER_URL:-http://mcp:8000/mcp}
       MCP_CONNECT_TIMEOUT: ${MCP_CONNECT_TIMEOUT:-}
       MCP_REQUEST_TIMEOUT: ${MCP_REQUEST_TIMEOUT:-}
       # ── Quota and verdict score (empty → code defaults) ──────────────────

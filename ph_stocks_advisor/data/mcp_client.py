@@ -377,7 +377,7 @@ def get_client(url: str | None = None) -> _SyncMCPClient:
             "MCP_SERVER_URL is not set. The advisor requires the PH Stocks "
             "Advisor MCP server for all market-data calls. Start the MCP "
             "service (e.g. via docker compose) and set "
-            "MCP_SERVER_URL=http://mcp:8000/mcp/ (or the appropriate URL)."
+            "MCP_SERVER_URL=http://mcp:8000/mcp (or the appropriate URL)."
         )
 
     global _client

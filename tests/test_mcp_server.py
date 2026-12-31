@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -341,13 +343,25 @@ def test_get_client_discards_singleton_after_fork(monkeypatch):
     reset_client()
 
     # Pretend a singleton was created in a different (parent) process.
-    fake_parent = _SyncMCPClient("http://mcp:8000/mcp/")
+    fake_parent = _SyncMCPClient("http://mcp:8000/mcp")
     fake_parent._owner_pid = -1  # impossible PID — guarantees mismatch
     monkeypatch.setattr(mcp_mod, "_client", fake_parent)
 
-    client = get_client("http://mcp:8000/mcp/")
+    client = get_client("http://mcp:8000/mcp")
 
     assert client is not fake_parent
     assert client._owner_pid == os.getpid()
 
     reset_client()
+
+
+@pytest.mark.parametrize(
+    "config", ["docker-compose.yml", "docker-compose.prod.yml", "infra/azure/main.bicep", ".env.example"]
+)
+def test_shipped_server_urls_match_the_served_path(config):
+    """A trailing slash still works, but costs a 307 redirect on every tool call."""
+    served = {getattr(route, "path", None) for route in build_server().streamable_http_app().routes}
+    text = (Path(__file__).parents[1] / config).read_text(encoding="utf-8")
+    urls = re.findall(r"http://[^\s'\"]*?(?<!/)(/mcp/?)(?=[\s'\"}]|$)", text)
+    assert urls
+    assert set(urls) <= served
