@@ -65,7 +65,7 @@ def configure_logging(level: int | str | None = None) -> None:
        (``uvicorn.*``) so their messages flow through the root handler
        and pick up our format instead of their built-in one.
     3. Patches ``uvicorn.config.LOGGING_CONFIG`` so that when MCPServer
-       boots Uvicorn, the ``INFO:     127.0.0.1 - "POST /mcp/"`` access
+       boots Uvicorn, the ``INFO:     127.0.0.1 - "POST /mcp"`` access
        lines are emitted in our format too.
     """
     resolved_level = _resolve_level(level)

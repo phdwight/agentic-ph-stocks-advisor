@@ -314,7 +314,7 @@ resource redisApp 'Microsoft.App/containerApps@2023-05-01' = {
 
 // Internal apps are reached by their short app name (not FQDN)
 var redisInternalUrl = 'redis://${appName}-redis:6379/0'
-var mcpInternalUrl = 'http://${appName}-mcp/mcp/'
+var mcpInternalUrl = 'http://${appName}-mcp/mcp'
 var webAppOrigin = 'https://${appName}-web.${containerAppEnv.properties.defaultDomain}'
 var publicBaseUrl = !empty(appBaseUrl) ? appBaseUrl : (!empty(webauthnOrigin) ? webauthnOrigin : webAppOrigin)
 
