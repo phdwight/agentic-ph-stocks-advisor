@@ -355,7 +355,7 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `CATALYST_NEAR_HIGH_PCT` | No | `5` | % gap to 52-week high for "near high" catalyst |
 | `REDIS_URL` | No | `redis://localhost:6379/0` | Redis connection URL (broker + result backend for Celery) |
 | `REDIS_PORT` | No | `5183` | Host port for Redis — only when the commented-out `ports` block in `docker-compose.yml` is enabled |
-| `MCP_SERVER_URL` | **Yes** | _(empty)_ | URL of the MCP server (e.g. `http://mcp:8000/mcp/` from sibling containers, `http://localhost:5184/mcp/` from the host). All market-data calls dispatch through it — an unset value raises `MCPNotConfiguredError` on the first data call |
+| `MCP_SERVER_URL` | **Yes** | _(empty)_ | URL of the MCP server (e.g. `http://mcp:8000/mcp` from sibling containers, `http://localhost:5184/mcp` from the host). All market-data calls dispatch through it — an unset value raises `MCPNotConfiguredError` on the first data call |
 | `MCP_HOST` / `MCP_PORT` | No | `0.0.0.0` / `8000` | Address the MCP server listens on. Compose fixes both; set them when running `ph-advisor-mcp` yourself |
 | `MCP_HOST_PORT` | No | `5184` | Host port mapped to the MCP container (Docker Compose only) |
 | `MCP_CONNECT_TIMEOUT` | No | `60` | Seconds to wait for the MCP session to initialise |
