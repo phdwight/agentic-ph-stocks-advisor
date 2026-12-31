@@ -180,11 +180,23 @@ def _session_user() -> dict | None:
     return user
 
 
-def _complete_login(oid: str, name: str, email: str, provider: str = "passkey") -> None:
+def _complete_login(
+    oid: str,
+    name: str,
+    email: str,
+    provider: str = "passkey",
+    *,
+    email_verified: bool = False,
+    tid: str | None = None,
+) -> None:
     """Set the session user exactly like the OAuth flow, incl. DB user_type.
 
-    *provider* records HOW this session signed in (``passkey`` or ``email``
-    for a one-time code) — not the account's original provider.
+    *provider* records the effective auth provider for this session.
+    *email_verified* must only be ``True`` when email ownership was actually
+    verified (OTP signup/login, or returning ``passkey``/``email`` accounts),
+    never when an Entra ID or unverified Google account signs in with an
+    added passkey. *tid* restores the Microsoft Entra tenant identifier so
+    passkey logins stay in the exact same ``oid:ms:<tid>:<oid>`` namespace.
     """
     repo: UserStore = get_repository()
     user_dict: dict[str, Any] = {
@@ -192,8 +204,12 @@ def _complete_login(oid: str, name: str, email: str, provider: str = "passkey") 
         "email": email,
         "oid": oid,
         "provider": provider,
+        "email_verified": email_verified,
         "user_type": 0,
     }
+    clean_tid = (tid or "").strip()
+    if clean_tid:
+        user_dict["tid"] = clean_tid
     db_user = repo.get_user(oid)
     if db_user:
         user_dict["user_type"] = db_user.user_type
@@ -703,9 +719,15 @@ def register_complete() -> ResponseReturnValue:
         )
     )
 
-    # New signup logs the user in; add-a-device keeps the existing session.
+    # New signup (email verified via signup code) logs the user in;
+    # add-a-device keeps the existing session and never promotes an
+    # unverified OAuth account if the user signed out mid-ceremony.
     if not _session_user():
-        _complete_login(oid, name, email)
+        if is_new:
+            _complete_login(oid, name, email, provider="passkey", email_verified=True)
+        else:
+            session.pop("next_url", None)
+            return jsonify({"ok": True, "redirect": "/auth/login"})
     return jsonify({"ok": True, "redirect": _safe_redirect_url(session.pop("next_url", None))})
 
 
@@ -851,7 +873,22 @@ def login_complete() -> ResponseReturnValue:
     if user is None:
         return jsonify({"error": _GENERIC_LOGIN_ERR}), 401
 
-    _complete_login(user.oid, user.name, user.email)
+    # Only accounts created via email-verified flows ("passkey" or "email")
+    # retain email_verified=True on passkey login. Entra ID and Google accounts
+    # keep their DB provider with email_verified=False so unverified emails or
+    # preferred_username claims can never access another user's BYOK keys.
+    db_provider = (user.provider or "").strip().lower()
+    if db_provider in ("passkey", "email"):
+        _complete_login(user.oid, user.name, user.email, provider="passkey", email_verified=True)
+    else:
+        _complete_login(
+            user.oid,
+            user.name,
+            user.email,
+            provider=db_provider or "passkey",
+            email_verified=False,
+            tid=user.tid if db_provider == "microsoft" else None,
+        )
     return jsonify({"ok": True, "redirect": _safe_redirect_url(session.pop("next_url", None))})
 
 
@@ -929,7 +966,7 @@ def login_verify_code() -> ResponseReturnValue:
         )
         repo.save_user(user)
 
-    _complete_login(user.oid, user.name, user.email, provider="email")
+    _complete_login(user.oid, user.name, user.email, provider="email", email_verified=True)
     return jsonify({"ok": True, "redirect": _safe_redirect_url(session.pop("next_url", None))})
 
 

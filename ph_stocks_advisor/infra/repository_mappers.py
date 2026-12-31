@@ -11,6 +11,8 @@ from ph_stocks_advisor.infra.repository import (
     HoldingRecord,
     PortfolioReportRecord,
     ReportRecord,
+    UserLlmKeyRecord,
+    UserLlmPreferenceRecord,
     UserRecord,
     WebAuthnCredentialRecord,
 )
@@ -83,6 +85,7 @@ def row_to_user(row: Any) -> UserRecord:
         user_type=row["user_type"],
         disclaimer_version=_row_get(row, "disclaimer_version", None),
         disclaimer_accepted_at=_parse_datetime(_row_get(row, "disclaimer_accepted_at", None)),
+        tid=_row_get(row, "tid", None),
         created_at=_require_datetime(row["created_at"]),
         last_login_at=_require_datetime(row["last_login_at"]),
     )
@@ -133,4 +136,24 @@ def row_to_portfolio_report(row: Any) -> PortfolioReportRecord:
         analysis=row["analysis"],
         base_report_id=row["base_report_id"],
         created_at=_require_datetime(row["created_at"]),
+    )
+
+
+def row_to_user_llm_key(row: Any) -> UserLlmKeyRecord:
+    """Convert a database row into a :class:`UserLlmKeyRecord`."""
+    return UserLlmKeyRecord(
+        user_id=row["user_id"],
+        provider=row["provider"],
+        encrypted_key=row["encrypted_key"],
+        key_hint=_row_get(row, "key_hint", "") or "",
+        updated_at=_require_datetime(row["updated_at"]),
+    )
+
+
+def row_to_user_llm_preference(row: Any) -> UserLlmPreferenceRecord:
+    """Convert a database row into a :class:`UserLlmPreferenceRecord`."""
+    return UserLlmPreferenceRecord(
+        user_id=row["user_id"],
+        active_provider=_row_get(row, "active_provider", None),
+        updated_at=_require_datetime(row["updated_at"]),
     )

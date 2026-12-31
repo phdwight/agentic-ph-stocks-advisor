@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 
@@ -14,9 +15,12 @@ from ph_stocks_advisor.web.runtime import (
     CUTOFF_HOUR_PHT,
     PHT,
     WebDeps,
+    inflight_scope_for_analysis,
     set_chained_base_inflight,
     set_portfolio_inflight,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def create_portfolio_blueprint(deps: WebDeps) -> Blueprint:
@@ -98,7 +102,11 @@ def create_portfolio_blueprint(deps: WebDeps) -> Blueprint:
         If no base report exists yet, one is dispatched first and the
         portfolio analysis is chained automatically.
         """
-        from ph_stocks_advisor.web.tasks import analyse_stock, portfolio_analyse_stock
+        from ph_stocks_advisor.web.tasks import (
+            analyse_stock,
+            clear_portfolio_inflight_on_error,
+            portfolio_analyse_stock,
+        )
 
         user = get_current_user()
         assert user is not None
@@ -148,18 +156,42 @@ def create_portfolio_blueprint(deps: WebDeps) -> Blueprint:
         record = repo.get_latest_by_symbol(clean_symbol)
         needs_base = record is None or record.created_at is None or record.created_at < deps.last_cutoff()
 
+        owner_id: str | None = None
+        active_provider: str | None = None
+        byok_kwargs: dict[str, str] = {}
+        try:
+            from ph_stocks_advisor.infra.user_keys import get_active_user_llm_provider, user_key_owner
+
+            owner_id = user_key_owner(user)
+            active_provider = get_active_user_llm_provider(repo, owner_id)
+            if active_provider is not None and owner_id:
+                byok_kwargs = {"key_owner": owner_id, "expected_provider": active_provider}
+        except Exception:
+            logger.exception("Could not check active BYOK provider for %s", clean_symbol)
+            return (
+                jsonify({"error": "Could not load your AI provider settings right now. Please try again shortly."}),
+                503,
+            )
+
         if needs_base:
             portfolio_task_id = str(uuid.uuid4())
-            base_task = analyse_stock.s(clean_symbol, user_id=user["email"])
+            base_task = analyse_stock.s(clean_symbol, user_id=user["email"], **byok_kwargs)
             portfolio_task = portfolio_analyse_stock.s(
                 user_id=user["email"],
                 shares=holding.shares,
                 avg_cost=holding.avg_cost,
+                **byok_kwargs,
             ).set(task_id=portfolio_task_id)
-            result = base_task.apply_async(link=[portfolio_task])
+            err_cb = clear_portfolio_inflight_on_error.s(user_id=user["email"], symbol=clean_symbol)
+            result = base_task.apply_async(link=[portfolio_task], link_error=[err_cb])
 
             r = deps.get_redis()
-            set_chained_base_inflight(r, clean_symbol, result.id)
+            base_lock_scope = inflight_scope_for_analysis(
+                clean_symbol,
+                key_owner=owner_id if active_provider is not None else None,
+                expected_provider=active_provider,
+            )
+            set_chained_base_inflight(r, base_lock_scope, result.id)
             set_portfolio_inflight(r, user["email"], clean_symbol, portfolio_task_id)
 
             return jsonify(
@@ -180,6 +212,7 @@ def create_portfolio_blueprint(deps: WebDeps) -> Blueprint:
             shares=holding.shares,
             avg_cost=holding.avg_cost,
             base_report_id=record.id,
+            **byok_kwargs,
         )
 
         set_portfolio_inflight(deps.get_redis(), user["email"], clean_symbol, task.id)

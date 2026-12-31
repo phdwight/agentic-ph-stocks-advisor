@@ -29,13 +29,22 @@ QUOTA_ERROR_MESSAGE = (
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
-    """Yield *exc* and its ``__cause__`` / ``__context__`` chain (once each)."""
+    """Yield *exc* plus chained ``__cause__``, ``__context__``, and ``BaseExceptionGroup`` members."""
     seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
         yield current
-        current = current.__cause__ or current.__context__
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if isinstance(current, BaseExceptionGroup):
+            stack.extend(reversed(current.exceptions))
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -46,13 +55,22 @@ def _status_of(exc: BaseException) -> int | None:
     return None
 
 
-def friendly_llm_error(exc: BaseException) -> str | None:
+_PROVIDER_LABELS = {
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+}
+
+
+def friendly_llm_error(exc: BaseException, *, user_key_provider: str | None = None) -> str | None:
     """Return a user-facing message when *exc* is an LLM auth/quota failure.
 
     Recognises invalid/expired API keys (and, separately, an exhausted quota
-    or billing limit) from OpenAI and Anthropic. Returns ``None`` for
-    unrelated errors so the caller can fall back to its normal handling.
+    or billing limit) from OpenAI and Anthropic. When *user_key_provider* is
+    given (customer BYOK run), tailors the message to direct the user to their
+    own API Keys settings rather than the site administrator. Returns ``None``
+    for unrelated errors so the caller can fall back to its normal handling.
     """
+    label = _PROVIDER_LABELS.get(user_key_provider.strip().lower(), user_key_provider) if user_key_provider else None
     for err in _chain(exc):
         name = type(err).__name__
         status = _status_of(err)
@@ -62,6 +80,11 @@ def friendly_llm_error(exc: BaseException) -> str | None:
         # code, not an ordinary transient rate limit. Checked first so it is
         # not misread as a plain auth failure.
         if "insufficient_quota" in text or "billing" in text or "exceeded your current quota" in text:
+            if label:
+                return (
+                    f"Your {label} account has reached its usage quota or billing limit. "
+                    f"Check your {label} billing settings or switch back to App Default in API Keys settings."
+                )
             return QUOTA_ERROR_MESSAGE
 
         is_auth = (
@@ -74,6 +97,11 @@ def friendly_llm_error(exc: BaseException) -> str | None:
             or ("api key" in text and ("expired" in text or "invalid" in text))
         )
         if is_auth:
+            if label:
+                return (
+                    f"Your {label} API key was rejected (invalid, expired, or revoked). "
+                    "Update or remove it in API Keys settings, then try again."
+                )
             return AUTH_ERROR_MESSAGE
 
     return None

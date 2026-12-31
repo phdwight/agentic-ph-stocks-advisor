@@ -8,6 +8,7 @@ for Redis inflight-lock keys.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -50,6 +51,28 @@ class WebDeps:
     reserve_quota: Callable[[Any, str, int], tuple[bool, int]]
     release_quota: Callable[[Any, str], Any]
     get_remaining_quota: Callable[[Any, str, int], int]
+
+
+def inflight_scope_for_analysis(
+    symbol: str,
+    *,
+    key_owner: str | None = None,
+    expected_provider: str | None = None,
+) -> str:
+    """Return the Redis inflight-lock scope key for an analysis request.
+
+    App Default runs share ``symbol`` so concurrent requests coalesce. BYOK
+    runs are scoped by hashed owner + provider so private-key failures or
+    provider choices never leak across users or mix with App Default runs.
+    """
+    if expected_provider is not None and key_owner:
+        from ph_stocks_advisor.infra.repository import normalize_key_owner
+
+        owner_norm = normalize_key_owner(key_owner)
+        owner_hash = hashlib.sha256(owner_norm.encode("utf-8")).hexdigest()[:16]
+        prov = expected_provider.strip().lower()
+        return f"{symbol}:byok:{owner_hash}:{prov}"
+    return symbol
 
 
 def claim_base_inflight(r: Any, symbol: str, task_id: str) -> bool:

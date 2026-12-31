@@ -14,7 +14,11 @@ from __future__ import annotations
 import logging
 
 from ph_stocks_advisor.web.celery_app import celery_app
-from ph_stocks_advisor.web.runtime import clear_base_inflight, clear_portfolio_inflight
+from ph_stocks_advisor.web.runtime import (
+    clear_base_inflight,
+    clear_portfolio_inflight,
+    inflight_scope_for_analysis,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +75,13 @@ def _clear_inflight_lock(symbol: str, task_id: str | None = None) -> None:
 
 
 @celery_app.task(bind=True, name="analyse_stock")
-def analyse_stock(self, symbol: str, user_id: str = "anonymous") -> dict:
+def analyse_stock(
+    self,
+    symbol: str,
+    user_id: str = "anonymous",
+    key_owner: str | None = None,
+    expected_provider: str | None = None,
+) -> dict:
     """Run the full multi-agent analysis for a stock symbol.
 
     Returns a dict with ``symbol``, ``verdict``, and ``report_id``
@@ -81,6 +91,13 @@ def analyse_stock(self, symbol: str, user_id: str = "anonymous") -> dict:
     from ph_stocks_advisor.graph.workflow import run_analysis
     from ph_stocks_advisor.infra.config import get_repository
     from ph_stocks_advisor.infra.repository import ReportRecord
+    from ph_stocks_advisor.infra.user_keys import (
+        ApiKeyDecryptionError,
+        UserApiKeyMissingError,
+        exception_contains_api_key,
+        redact_api_keys,
+        resolve_user_llm_settings,
+    )
     from ph_stocks_advisor.web.progress import (
         STEP_FETCHING,
         STEP_SAVING,
@@ -90,30 +107,46 @@ def analyse_stock(self, symbol: str, user_id: str = "anonymous") -> dict:
     from ph_stocks_advisor.web.rate_limit import release as rl_release
 
     task_id = self.request.id
+    lock_scope = inflight_scope_for_analysis(
+        symbol,
+        key_owner=key_owner,
+        expected_provider=expected_provider,
+    )
     logger.info("Starting analysis for %s (task %s)", symbol, task_id)
 
     # Notify the SSE stream that the analysis has begun.
     publish_progress(task_id, STEP_FETCHING)
 
+    active_provider: str | None = expected_provider
     try:
-        result = run_analysis(symbol, task_id=task_id, user_id=user_id)
+        repo = get_repository()
+        run_settings = None
+        if expected_provider is not None:
+            run_settings, active_provider = resolve_user_llm_settings(
+                repo,
+                key_owner,
+                expected_provider=expected_provider,
+            )
+        result = run_analysis(symbol, task_id=task_id, user_id=user_id, settings=run_settings)
         report: FinalReport | None = result.get("final_report")
 
         if report is None:
             error_msg = result.get("error", "Analysis produced no report.")
             logger.error("Analysis for %s failed: %s", symbol, error_msg)
-            # Release the reserved rate-limit slot so the user can retry.
-            try:
-                from ph_stocks_advisor.infra.config import get_redis
+            # Release the reserved rate-limit slot so the user can retry
+            # (BYOK runs never reserved a slot).
+            if expected_provider is None:
+                try:
+                    from ph_stocks_advisor.infra.config import get_redis
 
-                rl_redis = get_redis()
-                rl_release(rl_redis, user_id)
-            except Exception:
-                logger.warning(
-                    "Failed to release rate-limit slot for %s",
-                    user_id,
-                    exc_info=True,
-                )
+                    rl_redis = get_redis()
+                    rl_release(rl_redis, user_id)
+                except Exception:
+                    logger.warning(
+                        "Failed to release rate-limit slot for %s",
+                        user_id,
+                        exc_info=True,
+                    )
             # Use STEP_VALIDATING if the error came from symbol validation,
             # otherwise use STEP_SAVING as a generic failure step.
             error_step = STEP_VALIDATING if result.get("error") else STEP_SAVING
@@ -122,7 +155,6 @@ def analyse_stock(self, symbol: str, user_id: str = "anonymous") -> dict:
 
         # Persist to database
         publish_progress(task_id, STEP_SAVING)
-        repo = get_repository()
         record = ReportRecord.from_final_report(report)
         report_id = repo.save(record)
 
@@ -161,14 +193,26 @@ def analyse_stock(self, symbol: str, user_id: str = "anonymous") -> dict:
             "report_id": report_id,
             "warnings": report.warnings,
         }
+    except (ApiKeyDecryptionError, UserApiKeyMissingError) as exc:
+        logger.warning("BYOK key unavailable for %s (task %s): %s", symbol, task_id, exc)
+        publish_progress(task_id, STEP_SAVING, done=True, error=str(exc))
+        return {"symbol": symbol, "error": str(exc)}
     except Exception as exc:
         from ph_stocks_advisor.infra.llm_errors import friendly_llm_error
 
-        publish_progress(task_id, STEP_SAVING, done=True, error=friendly_llm_error(exc) or str(exc))
+        raw_msg = str(exc)
+        redacted_msg = redact_api_keys(raw_msg)
+        friendly = friendly_llm_error(exc, user_key_provider=active_provider)
+        safe_err = friendly or redacted_msg
+        publish_progress(task_id, STEP_SAVING, done=True, error=safe_err)
+        if active_provider is not None and friendly is not None:
+            return {"symbol": symbol, "error": friendly}
+        if exception_contains_api_key(exc):
+            raise RuntimeError(safe_err) from None
         raise
     finally:
         # Always clear the inflight dedup lock so a new analysis can run
-        _clear_inflight_lock(symbol, task_id=task_id)
+        _clear_inflight_lock(lock_scope, task_id=task_id)
 
 
 @celery_app.task(bind=True, name="portfolio_analyse_stock")
@@ -181,6 +225,8 @@ def portfolio_analyse_stock(
     shares: float,
     avg_cost: float,
     base_report_id: int | None = None,
+    key_owner: str | None = None,
+    expected_provider: str | None = None,
 ) -> dict:
     """Run a portfolio-aware analysis for an elevated user's holding.
 
@@ -192,31 +238,49 @@ def portfolio_analyse_stock(
     from ph_stocks_advisor.agents.portfolio import PortfolioAgent
     from ph_stocks_advisor.infra.config import get_agent_llm, get_repository
     from ph_stocks_advisor.infra.repository import PortfolioReportRecord
+    from ph_stocks_advisor.infra.user_keys import (
+        ApiKeyDecryptionError,
+        UserApiKeyMissingError,
+        redact_api_keys,
+        resolve_user_llm_settings,
+    )
 
-    # Resolve symbol / base_report_id from the preceding chain result
-    # if they weren't given explicitly.
+    preceding_error: str | None = None
     if preceding_result and isinstance(preceding_result, dict):
         if preceding_result.get("error"):
-            return {
-                "symbol": preceding_result.get("symbol", symbol),
-                "error": f"Base analysis failed: {preceding_result['error']}",
-            }
-        symbol = symbol or preceding_result.get("symbol")
-        base_report_id = base_report_id or preceding_result.get("report_id")
+            preceding_error = str(preceding_result["error"])
+            symbol = symbol or preceding_result.get("symbol")
+        else:
+            symbol = symbol or preceding_result.get("symbol")
+            base_report_id = base_report_id or preceding_result.get("report_id")
 
     if not symbol:
+        if preceding_error:
+            return {"symbol": None, "error": f"Base analysis failed: {preceding_error}"}
         return {"error": "Symbol is required."}
-    if not base_report_id:
-        return {"symbol": symbol, "error": "Base report ID is required."}
 
     task_id = self.request.id
     logger.info("Portfolio analysis for %s (user=%s, task=%s)", symbol, user_id, task_id)
 
+    active_provider: str | None = expected_provider
     try:
+        if preceding_error:
+            return {"symbol": symbol, "error": f"Base analysis failed: {preceding_error}"}
+        if not base_report_id:
+            return {"symbol": symbol, "error": "Base report ID is required."}
+
         repo = get_repository()
         record = repo.get_by_id(base_report_id)
         if record is None:
             return {"symbol": symbol, "error": "Base report not found."}
+
+        run_settings = None
+        if expected_provider is not None:
+            run_settings, active_provider = resolve_user_llm_settings(
+                repo,
+                key_owner,
+                expected_provider=expected_provider,
+            )
 
         # Fetch current price for P/L calculation.
         current_price = 0.0
@@ -233,7 +297,7 @@ def portfolio_analyse_stock(
             # Fallback: try to parse from the report
             current_price = avg_cost  # conservative fallback
 
-        llm = get_agent_llm("portfolio")
+        llm = get_agent_llm("portfolio", run_settings)
         agent = PortfolioAgent(llm)
         analysis = agent.run(
             symbol=symbol,
@@ -244,6 +308,7 @@ def portfolio_analyse_stock(
             sentiment_context=getattr(record, "sentiment_section", "") or "",
             user_id=user_id,
             session_id=task_id,
+            byok_provider=active_provider,
         )
 
         # Persist the portfolio report.
@@ -267,11 +332,16 @@ def portfolio_analyse_stock(
             "report_id": report_id,
             "status": "done",
         }
+    except (ApiKeyDecryptionError, UserApiKeyMissingError) as exc:
+        logger.warning("BYOK key unavailable for portfolio analysis %s: %s", symbol, exc)
+        return {"symbol": symbol, "error": str(exc)}
     except Exception as exc:
         from ph_stocks_advisor.infra.llm_errors import friendly_llm_error
 
-        logger.error("Portfolio analysis failed for %s: %s", symbol, exc)
-        return {"symbol": symbol, "error": friendly_llm_error(exc) or str(exc)}
+        redacted_msg = redact_api_keys(str(exc))
+        logger.error("Portfolio analysis failed for %s: %s", symbol, redacted_msg)
+        safe_err = friendly_llm_error(exc, user_key_provider=active_provider) or redacted_msg
+        return {"symbol": symbol, "error": safe_err}
     finally:
         # Clear the portfolio in-flight lock so the page shows the
         # result instead of the spinner on the next load.
@@ -281,3 +351,22 @@ def portfolio_analyse_stock(
             clear_portfolio_inflight(get_redis(), user_id, symbol)
         except Exception:
             logger.debug("Could not clear portfolio inflight lock for %s", symbol)
+
+
+@celery_app.task(name="clear_portfolio_inflight_on_error")
+def clear_portfolio_inflight_on_error(
+    request,
+    exc,
+    traceback,
+    *,
+    user_id: str,
+    symbol: str,
+) -> None:
+    """Celery ``link_error`` callback that clears ``portfolio:inflight`` when a
+    chained base ``analyse_stock`` task raises unexpectedly."""
+    try:
+        from ph_stocks_advisor.infra.config import get_redis
+
+        clear_portfolio_inflight(get_redis(), user_id, symbol)
+    except Exception:
+        logger.debug("Could not clear portfolio inflight lock on error for %s", symbol)

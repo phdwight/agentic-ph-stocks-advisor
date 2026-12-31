@@ -21,6 +21,7 @@ from ph_stocks_advisor.infra.repository import (
     PortfolioStore,
     ReportRecord,
     ReportStore,
+    UserApiKeyStore,
     UserStore,
 )
 from ph_stocks_advisor.infra.repository_sqlite import SQLiteReportRepository
@@ -262,6 +263,7 @@ class TestGetRepository:
         settings.sqlite_path = str(tmp_path / "factory_test.db")
         repo = get_repository(settings)
         assert isinstance(repo, SQLiteReportRepository)
+        assert isinstance(repo, UserApiKeyStore)
         repo.close()
 
     def test_postgres_import(self):
@@ -270,6 +272,7 @@ class TestGetRepository:
         from ph_stocks_advisor.infra.repository_postgres import PostgresReportRepository
 
         assert issubclass(PostgresReportRepository, AbstractReportRepository)
+        assert issubclass(PostgresReportRepository, UserApiKeyStore)
 
 
 # ---------------------------------------------------------------------------

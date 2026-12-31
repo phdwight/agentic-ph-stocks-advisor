@@ -295,6 +295,7 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 |----------|----------|---------|-------------|
 | `OPENAI_API_KEY` | Cond. | — | OpenAI API key. Required when any agent uses an `openai` spec (the default) |
 | `ANTHROPIC_API_KEY` | Cond. | — | Anthropic API key. Required only when any agent uses an `anthropic` spec |
+| `API_KEY_ENCRYPTION_KEY` | No | `FLASK_SECRET_KEY` | Dedicated secret for HKDF-SHA256 + Fernet encryption of customer-provided (BYOK) OpenAI/Anthropic API keys stored in the database. **Rotating the active secret** (or `FLASK_SECRET_KEY` when using the fallback) makes previously stored keys undecryptable until users re-enter them |
 | `LLM_PROVIDER` | No | `openai` | Default provider (`openai` or `anthropic`) when an agent spec omits one |
 | `LLM_TEMPERATURE` | No | `0.2` | Sampling temperature. **Omitted for Anthropic** (Opus 4.8 / Sonnet 5 reject a caller-set value) and, by default, for OpenAI too — only sent to OpenAI when `OPENAI_SEND_TEMPERATURE=true`. Alias: `OPENAI_TEMPERATURE` |
 | `OPENAI_SEND_TEMPERATURE` | No | `false` | Forward `LLM_TEMPERATURE` to OpenAI. Keep off for gpt-6 / o-series models (they accept only the default temperature and 400 otherwise); set `true` for models that support it (e.g. gpt-4o) |
@@ -679,6 +680,13 @@ Notes on the security model:
   all providers (deleting the superseded Redis session and rotating the server-
   side session token) so the previous device is logged out and notified on its
   next request.
+- **Customer API keys (BYOK)**: signed-in users can connect their own OpenAI
+  or Anthropic API key from the **API Keys** dialog in the navbar. Keys are
+  verified live against the provider's `/v1/models` endpoint (`allow_redirects=False`),
+  encrypted at rest with Fernet (HKDF-SHA256 key derived from
+  `API_KEY_ENCRYPTION_KEY` or `FLASK_SECRET_KEY`), returned only as masked hints
+  with `Cache-Control: no-store`, and bypass the daily analysis limit while still
+  reusing fresh same-day cached reports.
 - Secrets are injected at runtime and are **never baked into images**. `.env`
   must never be committed.
 - Do not enter confidential or personally sensitive information into the

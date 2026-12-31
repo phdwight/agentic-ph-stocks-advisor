@@ -16,11 +16,14 @@ from __future__ import annotations
 import logging
 import operator
 from collections.abc import Callable
-from typing import Annotated, Any, Required, TypedDict
+from typing import TYPE_CHECKING, Annotated, Any, Required, TypedDict
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, StateGraph
+
+if TYPE_CHECKING:
+    from ph_stocks_advisor.infra.config import Settings
 
 from ph_stocks_advisor.agents.consolidator import ConsolidatorAgent
 from ph_stocks_advisor.agents.specialists import (
@@ -52,6 +55,7 @@ from ph_stocks_advisor.data.models import (
 from ph_stocks_advisor.data.tools import SymbolNotFoundError, validate_symbol
 from ph_stocks_advisor.infra.llm_errors import friendly_llm_error
 from ph_stocks_advisor.infra.tracing import build_langfuse_config, flush_langfuse
+from ph_stocks_advisor.infra.user_keys import exception_contains_api_key, redact_api_keys
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +194,7 @@ def _make_specialist_node(
     state_key: str,
     llm: BaseChatModel,
     task_id: str | None = None,
+    user_key_provider: str | None = None,
 ) -> Callable[[GraphState], GraphState]:
     """Return a node function that runs *agent_class* and writes *state_key*."""
 
@@ -236,13 +241,15 @@ def _make_specialist_node(
             # it as a run-wide error; otherwise degrade to a placeholder with
             # no data to preserve.
             friendly = friendly_llm_error(exc)
+            safe_exc = redact_api_keys(str(exc))
+            show_tb = not exception_contains_api_key(exc)
             if friendly:
                 logger.error(
                     "%s failed for %s (LLM auth/quota): %s",
                     agent_class.__name__,
                     state["symbol"],
-                    exc,
-                    exc_info=True,
+                    safe_exc,
+                    exc_info=show_tb,
                 )
                 _publish_agent_done()
                 return {"error": friendly, "data_gaps": [state_key]}  # type: ignore[return-value]
@@ -250,8 +257,8 @@ def _make_specialist_node(
                 "%s data fetch failed for %s: %s — continuing without this dimension.",
                 agent_class.__name__,
                 state["symbol"],
-                exc,
-                exc_info=True,
+                safe_exc,
+                exc_info=show_tb,
             )
             fallback = _fallback_analysis(state_key, state["symbol"], transient=True)
             _publish_agent_done()
@@ -265,15 +272,17 @@ def _make_specialist_node(
             _publish_agent_done()
             return {state_key: result}  # type: ignore[return-value]
         except Exception as exc:
-            friendly = friendly_llm_error(exc)
+            friendly = friendly_llm_error(exc, user_key_provider=user_key_provider)
+            safe_exc = redact_api_keys(str(exc))
+            show_tb = not exception_contains_api_key(exc)
             if friendly:
                 # Auth/quota — fails every specialist identically; abort run-wide.
                 logger.error(
                     "%s narration failed for %s (LLM auth/quota): %s",
                     agent_class.__name__,
                     state["symbol"],
-                    exc,
-                    exc_info=True,
+                    safe_exc,
+                    exc_info=show_tb,
                 )
                 _publish_agent_done()
                 return {"error": friendly, "data_gaps": [state_key]}  # type: ignore[return-value]
@@ -281,8 +290,8 @@ def _make_specialist_node(
                 "%s narration failed for %s: %s — keeping fetched data, dropping narrative.",
                 agent_class.__name__,
                 state["symbol"],
-                exc,
-                exc_info=True,
+                safe_exc,
+                exc_info=show_tb,
             )
             note = _narrative_unavailable_note(state_key, state["symbol"])
             preserved = agent.wrap(data, note)
@@ -332,6 +341,7 @@ def _make_validate_node(
 def _make_consolidate_node(
     llm: BaseChatModel,
     task_id: str | None = None,
+    user_key_provider: str | None = None,
 ) -> Callable[[GraphState], GraphState]:
     """Return the consolidator node."""
 
@@ -374,9 +384,15 @@ def _make_consolidate_node(
         except Exception as exc:
             # Map an invalid/expired key (or exhausted quota) to a clear
             # message; re-raise anything else for the task's own handling.
-            friendly = friendly_llm_error(exc)
+            friendly = friendly_llm_error(exc, user_key_provider=user_key_provider)
             if friendly:
-                logger.error("Consolidation failed for %s (LLM auth/quota): %s", state["symbol"], exc, exc_info=True)
+                safe_exc = redact_api_keys(str(exc))
+                logger.error(
+                    "Consolidation failed for %s (LLM auth/quota): %s",
+                    state["symbol"],
+                    safe_exc,
+                    exc_info=(not exception_contains_api_key(exc)),
+                )
                 return {"error": friendly}  # type: ignore[return-value]
             raise
         return {"final_report": result}  # type: ignore[return-value]
@@ -393,6 +409,7 @@ def _build_graph_impl(
     llm: BaseChatModel | None = None,
     mini_llm: BaseChatModel | None = None,
     task_id: str | None = None,
+    settings: Settings | None = None,
 ):
     """
     Internal graph builder used by both the CLI and LangGraph Studio.
@@ -409,6 +426,8 @@ def _build_graph_impl(
     task_id : str | None
         Optional Celery task ID.  When provided, nodes publish real-time
         progress events to Redis Pub/Sub for the SSE stream.
+    settings : Settings | None
+        Optional per-run settings (e.g. a customer BYOK clone).
 
     Topology:
         START ──┬── price_agent ────────┐
@@ -418,10 +437,13 @@ def _build_graph_impl(
                 ├── controversy_agent ──┤
                 └── sentiment_agent ────┘
     """
+    byok_provider = (
+        settings.llm_provider if (settings is not None and getattr(settings, "force_llm_provider", False)) else None
+    )
     if llm is None:
         from ph_stocks_advisor.infra.config import get_llm
 
-        llm = get_llm()
+        llm = get_llm(settings)
 
     # ``mini_llm``, when explicitly supplied (tests), overrides every
     # specialist. Left as ``None``, each specialist resolves its own
@@ -442,13 +464,22 @@ def _build_graph_impl(
         else:
             from ph_stocks_advisor.infra.config import get_agent_llm
 
-            node_llm = get_agent_llm(node_name)
-        node_fn = _make_specialist_node(agent_class, state_key, node_llm, task_id=task_id)
+            node_llm = get_agent_llm(node_name, settings)
+        node_fn = _make_specialist_node(
+            agent_class,
+            state_key,
+            node_llm,
+            task_id=task_id,
+            user_key_provider=byok_provider,
+        )
         workflow.add_node(node_name, node_fn)  # type: ignore[arg-type]
         specialist_names.append(node_name)
 
     # Consolidator
-    workflow.add_node("consolidator", _make_consolidate_node(llm, task_id=task_id))  # type: ignore[arg-type]
+    workflow.add_node(
+        "consolidator",
+        _make_consolidate_node(llm, task_id=task_id, user_key_provider=byok_provider),  # type: ignore[arg-type]
+    )
 
     # START → validate
     workflow.add_edge("__start__", "validate")
@@ -492,6 +523,7 @@ def run_analysis(
     mini_llm: BaseChatModel | None = None,
     task_id: str | None = None,
     user_id: str | None = None,
+    settings: Settings | None = None,
 ) -> dict[str, Any]:
     """
     Run the full multi-agent analysis for a PSE stock symbol.
@@ -514,6 +546,8 @@ def run_analysis(
     user_id : str | None
         Authenticated user identifier; attached to the Langfuse trace
         as ``user_id`` for per-user filtering and cost attribution.
+    settings : Settings | None
+        Optional per-run settings (e.g. a customer BYOK clone).
 
     Returns
     -------
@@ -521,14 +555,20 @@ def run_analysis(
         The final state dict containing all analyses and the final report.
     """
     normalized_symbol = normalize_symbol(symbol)
-    graph = _build_graph_impl(llm=llm, mini_llm=mini_llm, task_id=task_id)
+    graph = _build_graph_impl(llm=llm, mini_llm=mini_llm, task_id=task_id, settings=settings)
     initial_state: GraphState = {"symbol": normalized_symbol}
+    trace_tags = ["stock-analysis", "ph-stocks-advisor"]
+    trace_metadata: dict[str, Any] = {"symbol": normalized_symbol}
+    if settings is not None and getattr(settings, "force_llm_provider", False):
+        trace_tags.extend(["byok", f"byok:{settings.llm_provider}"])
+        trace_metadata["byok"] = True
+        trace_metadata["llm_provider"] = settings.llm_provider
     invoke_config: RunnableConfig = build_langfuse_config(  # type: ignore[assignment]
         run_name="stock-analysis",
         user_id=user_id,
         session_id=task_id,
-        tags=["stock-analysis", "ph-stocks-advisor"],
-        metadata={"symbol": normalized_symbol},
+        tags=trace_tags,
+        metadata=trace_metadata,
     )
     try:
         return graph.invoke(initial_state, config=invoke_config)

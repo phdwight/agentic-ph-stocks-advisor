@@ -60,6 +60,7 @@ ENTRA_CLIENT_ID="${ENTRA_CLIENT_ID:-}"
 ENTRA_CLIENT_SECRET="${ENTRA_CLIENT_SECRET:-}"
 ENTRA_TENANT_ID="${ENTRA_TENANT_ID:-common}"
 FLASK_SECRET_KEY="${FLASK_SECRET_KEY:-ph-stocks-advisor-change-me-in-production}"
+API_KEY_ENCRYPTION_KEY="${API_KEY_ENCRYPTION_KEY:-}"
 ADMIN_SECRET_KEY="${ADMIN_SECRET_KEY:-sqladmin-change-me-in-production}"
 GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:-}"
 GOOGLE_CLIENT_SECRET="${GOOGLE_CLIENT_SECRET:-}"
@@ -101,6 +102,7 @@ if [[ "$UPDATE_ONLY" == false ]]; then
       entraClientSecret="$ENTRA_CLIENT_SECRET" \
       entraTenantId="$ENTRA_TENANT_ID" \
       flaskSecretKey="$FLASK_SECRET_KEY" \
+      apiKeyEncryptionKey="$API_KEY_ENCRYPTION_KEY" \
       googleClientId="$GOOGLE_CLIENT_ID" \
       googleClientSecret="$GOOGLE_CLIENT_SECRET" \
       adminSecretKey="$ADMIN_SECRET_KEY" \
