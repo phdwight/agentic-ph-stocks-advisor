@@ -123,6 +123,9 @@
 
   /** Detach (not clone) the current view so it can be restored intact. */
   function captureSnapshot() {
+    // Read these first: detaching the content blurs focus and collapses the page.
+    const focus = document.activeElement;
+    const { scrollX, scrollY } = window;
     const fragment = document.createDocumentFragment();
     while (main.firstChild) fragment.appendChild(main.firstChild);
     const viewClasses = allViewClasses();
@@ -130,9 +133,9 @@
       fragment,
       title: document.title,
       viewClasses: Array.from(document.body.classList).filter((c) => viewClasses.has(c)),
-      scrollX: window.scrollX,
-      scrollY: window.scrollY,
-      focus: document.activeElement,
+      scrollX,
+      scrollY,
+      focus,
       activeTabs: tabbarItems().filter((a) => a.classList.contains("is-active")),
     };
   }

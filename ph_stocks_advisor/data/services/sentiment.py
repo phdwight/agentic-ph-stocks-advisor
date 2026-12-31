@@ -25,7 +25,7 @@ def _fetch_profile_context(symbol: str) -> tuple[str, bool]:
 
         profile = fetch_stock_profile(symbol)
         if profile:
-            return str(profile.get("sector", "")), bool(profile.get("isREIT", False))
+            return str(profile.get("sector") or ""), bool(profile.get("isREIT", False))
     except Exception as exc:
         logger.warning("DragonFi profile lookup failed for %s: %s", symbol, exc)
     # DragonFi outage — REIT status from the PSE EDGE company registry
@@ -95,7 +95,10 @@ def fetch_sentiment_info(symbol: str) -> SentimentInfo:
         logger.warning("All sentiment macro and news sources returned empty data for %s", symbol)
     peso_usd_rate = ""
     if official_bsp.usd_php_rate is not None:
-        date_suffix = f" (as of {official_bsp.as_of_date})" if official_bsp.as_of_date else ""
+        # The FX fixing is published daily; the policy rate's own (older) date
+        # in ``as_of_date`` must not be attached to it.
+        fx_date = next((r.published_date for r in official_bsp.rates if r.title.lower() == "us$ 1.00"), "")
+        date_suffix = f" (as of {fx_date})" if fx_date else ""
         peso_usd_rate = f"₱{official_bsp.usd_php_rate:.4f} per US$1.00{date_suffix}"
 
     return SentimentInfo(

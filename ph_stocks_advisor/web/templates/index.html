@@ -138,7 +138,7 @@
       <a href="/report/{{ stock.symbol }}" class="stock-chip" data-symbol="{{ stock.symbol }}">
         <span class="chip-symbol">{{ stock.symbol }}</span>
         {% set chip = verdict_chip(stock) %}<span class="chip-verdict badge-sm {{ chip.cls }}">{{ chip.label }}</span>
-        <span class="chip-date">{{ stock.created_at.strftime('%b %d') }}</span>
+        <span class="chip-date">{{ (stock.created_at | to_local).strftime('%b %d') }}</span>
       </a>
       {% endfor %}
     </div>

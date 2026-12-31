@@ -13,7 +13,6 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -23,6 +22,7 @@ import psycopg2.extras  # type: ignore[import-untyped]
 import psycopg2.pool  # type: ignore[import-untyped]
 
 from ph_stocks_advisor.data.models import normalize_symbol
+from ph_stocks_advisor.infra.config import _env
 from ph_stocks_advisor.infra.repository import (
     AbstractReportRepository,
     HoldingRecord,
@@ -48,6 +48,15 @@ from ph_stocks_advisor.infra.repository_schema import initialize_postgres_schema
 logger = logging.getLogger(__name__)
 
 
+# Identity providers keep the casing the user registered with, while the
+# sign-in form lower-cases its input, so compare case-insensitively. An exact
+# match wins; otherwise the oldest account does.
+_USER_BY_EMAIL_SQL = """
+SELECT * FROM users WHERE LOWER(email) = LOWER(%s)
+ORDER BY CASE WHEN email = %s THEN 0 ELSE 1 END, created_at LIMIT 1
+"""
+
+
 class PostgresReportRepository(AbstractReportRepository):
     """PostgreSQL-backed repository with thread-safe connection pooling.
 
@@ -59,7 +68,7 @@ class PostgresReportRepository(AbstractReportRepository):
     Pool size is configurable via environment variables:
 
     * ``PG_POOL_MIN`` — minimum idle connections (default: 2)
-    * ``PG_POOL_MAX`` — maximum connections   (default: 10)
+    * ``PG_POOL_MAX`` — maximum connections   (default: 5)
     """
 
     def __init__(
@@ -70,8 +79,8 @@ class PostgresReportRepository(AbstractReportRepository):
         max_conn: int | None = None,
     ) -> None:
         self._dsn = dsn
-        self._min_conn = min_conn or int(os.getenv("PG_POOL_MIN", "2"))
-        self._max_conn = max_conn or int(os.getenv("PG_POOL_MAX", "5"))
+        self._min_conn = min_conn or int(_env("PG_POOL_MIN", "2"))
+        self._max_conn = max_conn or int(_env("PG_POOL_MAX", "5"))
         self._pool: psycopg2.pool.ThreadedConnectionPool | None = None
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
@@ -338,7 +347,7 @@ class PostgresReportRepository(AbstractReportRepository):
     def get_user_by_email(self, email: str) -> UserRecord | None:
         with self._conn() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-                cur.execute("SELECT * FROM users WHERE email = %s LIMIT 1", (email,))
+                cur.execute(_USER_BY_EMAIL_SQL, (email, email))
                 row = cur.fetchone()
             return row_to_user(row) if row is not None else None
 

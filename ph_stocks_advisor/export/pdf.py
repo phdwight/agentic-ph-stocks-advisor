@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from fpdf import FPDF
+from fpdf.fonts import FontFace
 
 from ph_stocks_advisor.export.formatter import (
     DATA_SOURCES,
@@ -17,6 +18,9 @@ from ph_stocks_advisor.export.formatter import (
     OutputFormatter,
     format_timestamp,
     inspect_report_sections,
+    is_separator_line,
+    is_table_line,
+    split_table_row,
 )
 from ph_stocks_advisor.infra.repository import ReportRecord
 
@@ -26,6 +30,7 @@ from ph_stocks_advisor.infra.repository import ReportRecord
 _PAGE_W = 210  # A4 mm
 _MARGIN = 15
 _BODY_W = _PAGE_W - 2 * _MARGIN
+_MAX_ROW_LINES = 20  # wrapped lines per table cell; well under a page even with ragged wrapping
 
 
 # ---------------------------------------------------------------------------
@@ -78,6 +83,17 @@ _UNICODE_SUBS: dict[str, str] = {
     "\u201c": '"',  # "
     "\u201d": '"',  # "
     "\u2026": "...",  # …
+    "\u2212": "-",  # − (losing it would turn a loss into a gain)
+    "\u2010": "-",  # hyphen
+    "\u2011": "-",  # non-breaking hyphen
+    "\u2009": " ",  # thin space
+    "\u202f": " ",  # narrow no-break space
+    "\u2264": "<=",  # ≤
+    "\u2265": ">=",  # ≥
+    "\u2248": "~",  # ≈
+    "\u2192": "->",  # →
+    "\u2191": "up ",  # ↑
+    "\u2193": "down ",  # ↓
 }
 
 
@@ -93,8 +109,36 @@ def _strip_markdown_bold(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"\1", text)
 
 
+def _write_table(pdf: _ReportPDF, rows: list[str]) -> None:
+    """Draw collected Markdown table lines as a real table."""
+    cells = [split_table_row(row) for row in rows if not is_separator_line(row)]
+    if not cells:
+        return
+    width = max(len(row) for row in cells)
+    cells = [[_sanitize(_strip_markdown_bold(c)) for c in row + [""] * (width - len(row))] for row in cells]
+    pdf.set_font("Helvetica", "", 9)
+    # fpdf2 cannot break a row across pages and raises when one is taller than
+    # a page, so a table with a very long cell is written out as text.
+    column_w = _BODY_W / width - 3
+    if any(pdf.get_string_width(c) > column_w * _MAX_ROW_LINES for row in cells for c in row):
+        pdf.set_font("Helvetica", "", 10)
+        for row in cells[1:] or cells:
+            text = "; ".join(f"{h}: {c}" if h else c for h, c in zip(cells[0], row, strict=True) if c)
+            pdf.multi_cell(_BODY_W, 5, text, new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(1)
+        return
+    pdf.set_draw_color(200, 200, 200)
+    pdf.set_fill_color(255, 255, 255)  # cells inherit the verdict badge's fill otherwise
+    heading = FontFace(emphasis="BOLD", fill_color=(238, 241, 246))
+    with pdf.table(line_height=5, text_align="LEFT", padding=1, headings_style=heading) as table:
+        for row in cells:
+            table.row(row)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.ln(2)
+
+
 def _write_section(pdf: _ReportPDF, title: str, body: str) -> None:
-    """Write a titled section, handling bullet lists and paragraphs."""
+    """Write a titled section, handling tables, bullet lists and paragraphs."""
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(43, 43, 143)
     pdf.cell(0, 8, _sanitize(_strip_markdown_bold(title)), new_x="LMARGIN", new_y="NEXT")
@@ -105,10 +149,25 @@ def _write_section(pdf: _ReportPDF, title: str, body: str) -> None:
     pdf.set_font("Helvetica", "", 10)
     pdf.set_text_color(40, 40, 40)
 
-    for line in body.strip().splitlines():
+    table_rows: list[str] = []
+    for line in [*body.strip().splitlines(), ""]:
         line = line.strip()
+        if is_table_line(line):
+            table_rows.append(line)
+            continue
+        if table_rows:
+            _write_table(pdf, table_rows)
+            table_rows = []
         if not line:
             pdf.ln(2)
+            continue
+
+        heading = re.match(r"#{1,6}\s+(.+)", line)
+        if heading:
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.multi_cell(_BODY_W, 5, _sanitize(_strip_markdown_bold(heading.group(1))), new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("Helvetica", "", 10)
+            pdf.ln(1)
             continue
 
         # Strip leftover markdown artefacts before rendering

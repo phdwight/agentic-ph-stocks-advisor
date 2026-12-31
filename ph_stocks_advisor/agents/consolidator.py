@@ -19,6 +19,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
+from ph_stocks_advisor.agents.messages import message_text
 from ph_stocks_advisor.agents.prompts import CONSOLIDATION_PROMPT
 from ph_stocks_advisor.data.models import (
     AdvisorState,
@@ -78,6 +79,12 @@ _STATE_DIM_KEYS = (
 )
 
 _TRUNCATION_STOP_REASONS = frozenset({"max_tokens", "length", "model_context_window_exceeded"})
+
+
+_VERDICT_LINE_REQUEST = (
+    "\n\nException to the rules above: finish with one last line that reads exactly "
+    "'Verdict: BUY' or 'Verdict: NOT BUY'."
+)
 
 
 class ConsolidatorAgent:
@@ -286,7 +293,8 @@ class ConsolidatorAgent:
                 )
 
         # 3. Unstructured fallback: invoke directly and inspect stop/finish reason.
-        response = self._llm.invoke([HumanMessage(content=prompt)])
+        #    The prompt bans verdict labels from the prose, so ask for one here.
+        response = self._llm.invoke([HumanMessage(content=prompt + _VERDICT_LINE_REQUEST)])
         meta = getattr(response, "response_metadata", None)
         if isinstance(meta, dict):
             stop_reason = meta.get("stop_reason") or meta.get("finish_reason")
@@ -298,7 +306,9 @@ class ConsolidatorAgent:
                 )
                 issues.append(f"Report generation hit the model output token limit ({stop_reason}) and was truncated.")
 
-        content = str(response.content)
+        content = message_text(response)
+        if not content.strip():
+            raise RuntimeError(f"The model returned an empty report for {sym_label}.")
         verdict = self._extract_verdict(content)
         score = _FALLBACK_BUY_SCORE if verdict == Verdict.BUY else _FALLBACK_NOT_BUY_SCORE
         logger.warning(
@@ -349,8 +359,8 @@ class ConsolidatorAgent:
         Strategy (most-specific → least-specific):
         1. Look for the structured verdict pattern the prompt requests:
            ``**Verdict: NOT BUY**`` or ``**Verdict: BUY**``
-        2. Fall back to a word-boundary search for ``NOT BUY`` / ``BUY``
-           (avoids false positives from words like "buyers" or "buyback").
+        2. Fall back to the last upper-case ``NOT BUY`` / ``BUY``. Lower-case
+           "buy" is ordinary prose ("wait before you buy"), not a verdict.
         3. Default to NOT_BUY (conservative) if nothing matches.
         """
         # --- 1. Structured verdict line (most reliable) ---
@@ -366,8 +376,8 @@ class ConsolidatorAgent:
 
         # --- 2. Word-boundary fallback (handles free-form text) ---
         # Search backwards by scanning all matches and taking the last one.
-        not_buy_matches = list(re.finditer(r"\bNOT\s+BUY\b", text, re.IGNORECASE))
-        buy_matches = list(re.finditer(r"\bBUY\b", text, re.IGNORECASE))
+        not_buy_matches = list(re.finditer(r"\bNOT\s+BUY\b", text))
+        buy_matches = list(re.finditer(r"\bBUY\b", text))
 
         if not_buy_matches or buy_matches:
             last_not_buy = not_buy_matches[-1].start() if not_buy_matches else -1

@@ -14,7 +14,7 @@ from ph_stocks_advisor.data.clients.dragonfi import (
     fetch_security_valuation,
     fetch_stock_profile,
 )
-from ph_stocks_advisor.data.models import FairValueEstimate, normalize_symbol
+from ph_stocks_advisor.data.models import FairValueEstimate, normalize_symbol, round_price
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +25,9 @@ logger = logging.getLogger(__name__)
 
 
 def _graham_number(eps: float, book_value: float) -> float:
-    """Calculate Graham Number: sqrt(22.5 × EPS × BVPS)."""
+    """Calculate the (unrounded) Graham Number: sqrt(22.5 × EPS × BVPS)."""
     if eps > 0 and book_value > 0:
-        return round(math.sqrt(22.5 * eps * book_value), 2)
+        return math.sqrt(22.5 * eps * book_value)
     return 0.0
 
 
@@ -67,15 +67,16 @@ def fetch_fair_value(symbol: str) -> FairValueEstimate:
     pb = float(pb_data.get("Current", 0) or 0)
 
     # Compute book value per share from PB ratio
-    book_value = round(current_price / pb, 2) if pb > 0 else 0.0
+    book_value = current_price / pb if pb > 0 else 0.0
 
     # Compute EPS from PE ratio
-    eps = round(current_price / pe, 2) if pe > 0 else 0.0
+    eps = current_price / pe if pe > 0 else 0.0
 
-    # Graham-number estimate
+    # Graham-number estimate. Computed from unrounded inputs and rounded only
+    # for output: a sub-peso stock's EPS would otherwise round to zero.
     estimated_fv = _graham_number(eps, book_value)
     if estimated_fv == 0.0 and pe > 0 and current_price > 0:
-        estimated_fv = round((current_price / pe) * 15, 2)
+        estimated_fv = (current_price / pe) * 15
 
     discount = _discount_pct(estimated_fv, current_price)
 
@@ -83,12 +84,12 @@ def fetch_fair_value(symbol: str) -> FairValueEstimate:
         return FairValueEstimate(
             symbol=symbol,
             current_price=current_price,
-            book_value=book_value,
+            book_value=round_price(book_value),
             pe_ratio=pe,
             pb_ratio=pb,
             peg_ratio=0.0,
             forward_pe=0.0,
-            estimated_fair_value=estimated_fv,
+            estimated_fair_value=round_price(estimated_fv),
             discount_pct=discount,
             is_reit=is_reit,
         )
@@ -117,7 +118,7 @@ def fetch_fair_value(symbol: str) -> FairValueEstimate:
         if price > 0 and eps > 0:
             estimated_fv = _graham_number(eps, bvps)
             if estimated_fv == 0.0:
-                estimated_fv = round(eps * 15, 2)  # classic Graham base P/E
+                estimated_fv = eps * 15  # classic Graham base P/E
             return FairValueEstimate(
                 symbol=symbol,
                 current_price=price,
@@ -126,7 +127,7 @@ def fetch_fair_value(symbol: str) -> FairValueEstimate:
                 pb_ratio=round(price / bvps, 2) if bvps > 0 else 0.0,
                 peg_ratio=0.0,
                 forward_pe=0.0,
-                estimated_fair_value=estimated_fv,
+                estimated_fair_value=round_price(estimated_fv),
                 discount_pct=_discount_pct(estimated_fv, price),
                 is_reit=is_reit_from_edge(symbol) is True,
             )

@@ -64,7 +64,7 @@ def configure_logging(level: int | str | None = None) -> None:
     2. Strips per-logger handlers from common third-party loggers
        (``uvicorn.*``) so their messages flow through the root handler
        and pick up our format instead of their built-in one.
-    3. Patches ``uvicorn.config.LOGGING_CONFIG`` so that when FastMCP
+    3. Patches ``uvicorn.config.LOGGING_CONFIG`` so that when MCPServer
        boots Uvicorn, the ``INFO:     127.0.0.1 - "POST /mcp/"`` access
        lines are emitted in our format too.
     """
@@ -95,7 +95,7 @@ def configure_logging(level: int | str | None = None) -> None:
 def _resolve_level(level: int | str | None) -> int:
     """Resolve a log level from arg → ``LOG_LEVEL`` env → ``INFO``."""
     if level is None:
-        level = os.getenv("LOG_LEVEL", "INFO")
+        level = os.getenv("LOG_LEVEL") or "INFO"
     if isinstance(level, str):
         return logging.getLevelNamesMapping().get(level.upper(), logging.INFO)
     return level
@@ -104,14 +104,14 @@ def _resolve_level(level: int | str | None) -> int:
 def _patch_uvicorn_logging_config(level: int) -> None:
     """Replace Uvicorn's default ``LOGGING_CONFIG`` with our format.
 
-    FastMCP does not expose ``log_config``; instead Uvicorn picks up the
+    MCPServer does not expose ``log_config``; instead Uvicorn picks up the
     module-level default. Mutating it before ``mcp.run()`` is the
     least-invasive way to keep MCP request/response lines consistent
     with the rest of the stack.
     """
     try:
         import uvicorn.config as _uvc  # local import — uvicorn is optional
-    except ImportError:  # pragma: no cover — uvicorn is a transitive dep of FastMCP
+    except ImportError:  # pragma: no cover — uvicorn is a transitive dep of MCPServer
         return
 
     level_name = logging.getLevelName(level)

@@ -311,6 +311,7 @@ def _make_validate_node(
 
         if task_id:
             from ph_stocks_advisor.web.progress import (
+                STEP_FETCHING,
                 STEP_VALIDATING,
                 publish_progress,
             )
@@ -319,6 +320,8 @@ def _make_validate_node(
 
         try:
             validate_symbol(symbol)
+            if task_id:
+                publish_progress(task_id, STEP_FETCHING)
             return {}  # type: ignore[return-value]
         except SymbolNotFoundError as exc:
             return {"error": str(exc)}  # type: ignore[return-value]

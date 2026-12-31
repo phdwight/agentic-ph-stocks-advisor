@@ -17,18 +17,25 @@
 
 /* global ASSET_REV */
 const CACHE_PREFIX = "ph-stocks-shell-";
-const CACHE_NAME = `${CACHE_PREFIX}${typeof ASSET_REV !== "undefined" ? ASSET_REV : "v1"}`;
+const REV = typeof ASSET_REV !== "undefined" ? ASSET_REV : "v1";
+const CACHE_NAME = `${CACHE_PREFIX}${REV}`;
 
 const NAV_HANDOFF_CACHE = "ph-stocks-nav-handoff";
 const NAV_HANDOFF_HEADER = "X-Optimistic-Nav";
 const NAV_HANDOFF_AT_HEADER = "X-Nav-Handoff-At";
 const NAV_HANDOFF_TTL_MS = 15000;
 
+// The offline page is fetched without cookies so that the cached copy never
+// holds one user's name, history or CSRF token. The versioned URLs are the
+// ones base.html links to, so the page is styled when it is shown offline.
 const PRECACHE_URLS = [
-  "/offline",
+  new Request("/offline", { credentials: "omit" }),
   "/manifest.webmanifest",
-  "/static/icons/icon.svg",
-  "/static/icons/icon-192.png",
+  `/static/style.css?v=${REV}`,
+  `/static/pwa.js?v=${REV}`,
+  `/static/nav.js?v=${REV}`,
+  `/static/icons/icon.svg?v=${REV}`,
+  `/static/icons/icon-192.png?v=${REV}`,
 ];
 
 const BYPASS_PREFIXES = [

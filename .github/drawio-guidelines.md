@@ -21,7 +21,6 @@
 
 ## Conventions Used in This Project
 
-- **🔧** = LLM tool-calling enabled (agent can invoke external tools)
 - **⚡** = mini LLM call (lighter/cheaper model, used by specialist agents)
 - **🧠** = primary LLM call (heavier model, used by consolidator)
 - Node colors:

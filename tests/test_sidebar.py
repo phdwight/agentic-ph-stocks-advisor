@@ -173,3 +173,10 @@ class TestSidebarHistory:
 
         pwa_js = anon_client.get("/static/pwa.js").get_data(as_text=True)
         assert 'getComputedStyle(sidebar).display !== "none"' in pwa_js
+
+
+def test_sidebar_groups_by_local_day():
+    """23:00 UTC is already the next morning in Manila."""
+    from ph_stocks_advisor.export.formatter import to_local
+
+    assert to_local(datetime(2026, 12, 30, 23, 0, tzinfo=UTC)).day == 31

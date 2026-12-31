@@ -82,7 +82,7 @@ def test_dragonfi_down_edge_no_match_is_transient_not_rejected():
 def test_newly_listed_symbol_absent_from_dragonfi_universe():
     """Universe loaded but stale (symbol missing) + EDGE confirms → valid."""
 
-    def fake_get(path, params=None):
+    def fake_get(path, params=None, **_kwargs):
         if "GetStockProfileList" in path:
             return [{"stockCode": "TEL"}]
         return None
@@ -95,7 +95,7 @@ def test_genuinely_unknown_symbol_still_rejected():
     """When the listing universe IS available, an absent symbol is a real
     not-found."""
 
-    def fake_get(path, params=None):
+    def fake_get(path, params=None, **_kwargs):
         if "GetStockProfileList" in path:
             return [{"stockCode": "TEL"}, {"stockCode": "AREIT"}]
         return None  # profile probe: 204 for unknown
@@ -111,7 +111,7 @@ def test_empty_code_list_is_not_cached():
     once pinned the empty list for the whole process lifetime."""
     calls = {"n": 0}
 
-    def flaky_get(path, params=None):
+    def flaky_get(path, params=None, **_kwargs):
         if "GetStockProfileList" in path:
             calls["n"] += 1
             return None if calls["n"] == 1 else [{"stockCode": "AREIT"}]
@@ -127,7 +127,7 @@ def test_empty_code_list_is_not_cached():
 def test_nonempty_code_list_is_cached():
     calls = {"n": 0}
 
-    def counting_get(path, params=None):
+    def counting_get(path, params=None, **_kwargs):
         if "GetStockProfileList" in path:
             calls["n"] += 1
             return [{"stockCode": "AREIT"}]
@@ -149,8 +149,7 @@ def test_client_unwraps_wrapped_not_found_marker():
 
     from ph_stocks_advisor.data.mcp_client import _SyncMCPClient
 
-    client = _SyncMCPClient.__new__(_SyncMCPClient)
-    client._session = MagicMock()
+    session = MagicMock()
 
     wrapped = MagicMock()
     wrapped.isError = True
@@ -164,9 +163,9 @@ def test_client_unwraps_wrapped_not_found_marker():
     async def fake_call_tool(name, args):
         return wrapped
 
-    client._session.call_tool = fake_call_tool
+    session.call_tool = fake_call_tool
     with pytest.raises(SymbolNotFoundError, match="ZZZZZ"):
-        asyncio.run(client._call_async("validate_symbol", {"symbol": "ZZZZZ"}))
+        asyncio.run(_SyncMCPClient._call_async(session, "validate_symbol", {"symbol": "ZZZZZ"}))
 
 
 # ---------------------------------------------------------------------------

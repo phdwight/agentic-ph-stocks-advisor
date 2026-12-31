@@ -40,11 +40,25 @@ def _timeout() -> int:
 # ---------------------------------------------------------------------------
 
 
-def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | list | None:
+class DragonFiUnavailableError(Exception):
+    """Raised when DragonFi could not answer at all (as opposed to answering "no data")."""
+
+
+# Replies that mean "nothing here", as opposed to "no answer".
+_NO_DATA_STATUSES = frozenset({204, 400, 404})
+
+
+def _get(
+    path: str, params: dict[str, Any] | None = None, *, raise_on_outage: bool = False
+) -> dict[str, Any] | list | None:
     """Perform a GET request against the DragonFi API.
 
     Returns the parsed JSON on success, or *None* when the server replies
-    with a non-200 status (e.g. 204 for unknown symbols).
+    with a non-200 status (e.g. 204 for unknown symbols). With
+    *raise_on_outage*, a network error, unparseable body or any status that
+    does not mean "no data" (blocking, throttling, 5xx) raises
+    :class:`DragonFiUnavailableError` so the caller can tell "no such symbol"
+    from "no answer".
     """
     url = f"{_base_url()}/{path}"
     try:
@@ -52,9 +66,13 @@ def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | li
         if resp.status_code == 200:
             return resp.json()
         logger.debug("DragonFi %s returned status %s", url, resp.status_code)
+        if raise_on_outage and resp.status_code not in _NO_DATA_STATUSES:
+            raise DragonFiUnavailableError(f"HTTP {resp.status_code}")
         return None
     except requests.RequestException as exc:
         logger.warning("DragonFi request failed: %s", exc)
+        if raise_on_outage:
+            raise DragonFiUnavailableError(str(exc)) from exc
         return None
 
 
@@ -105,7 +123,8 @@ def validate_pse_symbol(symbol: str) -> str:
     Returns the canonical (upper-case) stock code.
 
     Raises:
-        SymbolNotFoundError: if the symbol is not found.
+        SymbolNotFoundError: if the symbol is definitively not listed.
+        SymbolValidationUnavailableError: if listing status could not be verified.
     """
     clean = normalize_symbol(symbol)
     all_codes = _fetch_all_stock_codes()
@@ -115,7 +134,11 @@ def validate_pse_symbol(symbol: str) -> str:
 
     # Fallback: directly query the profile endpoint (handles preferred
     # shares & newly listed tickers not yet in the cached list).
-    profile = _get("Securities/GetStockProfile", {"stockCode": clean})
+    probe_failed = False
+    try:
+        profile = _get("Securities/GetStockProfile", {"stockCode": clean}, raise_on_outage=True)
+    except DragonFiUnavailableError:
+        profile, probe_failed = None, True
     if profile and isinstance(profile, dict) and profile.get("stockCode"):
         return profile["stockCode"].upper()
 
@@ -130,13 +153,15 @@ def validate_pse_symbol(symbol: str) -> str:
         logger.info("Symbol %s verified via PSE EDGE fallback (DragonFi could not confirm)", clean)
         return clean
 
-    if all_codes:
+    if all_codes and not probe_failed:
         # DragonFi's full listing universe is loaded, the symbol is absent
         # from it, and neither the profile probe nor PSE EDGE could produce
         # it — a definitive rejection. NB: an EDGE no-match alone is NOT
         # definitive: its autocomplete omits preferred shares (GTPPB/SMC2I
         # return [] despite being listed), so during a DragonFi outage an
-        # EDGE miss must fail transiently, never as "not listed".
+        # EDGE miss must fail transiently, never as "not listed". The same
+        # goes for a failed probe: the cached listing may predate the outage
+        # and never includes preferred shares.
         raise SymbolNotFoundError(
             f"Symbol '{clean}' is not listed on the Philippine Stock Exchange. "
             f"Please verify the ticker at https://dragonfi.ph/market/stocks/"

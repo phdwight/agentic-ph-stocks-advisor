@@ -41,6 +41,7 @@ from ph_stocks_advisor.infra.user_keys import (
     verify_provider_api_key,
 )
 from ph_stocks_advisor.web.app import create_app
+from tests.redis_scripts import run_script
 
 
 class _FakeRedis:
@@ -90,19 +91,8 @@ class _FakeRedis:
                 count += 1
         return count
 
-    def eval(self, _script: str, _numkeys: int, *args):
-        key = args[0]
-        limit = int(args[1])
-        ttl = int(args[2]) if len(args) > 2 else None
-        cur = int(self._store.get(key, "0"))
-        if cur >= limit:
-            if ttl is not None and self.ttl(key) == -1:
-                self._ttls[key] = ttl
-            return [0, cur]
-        new_val = self.incr(key)
-        if ttl is not None and (new_val == 1 or self.ttl(key) == -1):
-            self._ttls[key] = ttl
-        return [1, new_val]
+    def eval(self, script: str, numkeys: int, *args):  # noqa: A003
+        return run_script(self, script, numkeys, *args)
 
 
 @pytest.fixture
@@ -630,6 +620,7 @@ def test_analyse_bypasses_daily_quota_with_byok_but_keeps_fresh_cache(byok_env):
             "user_id": "quota@example.com",
             "key_owner": "quota@example.com",
             "expected_provider": "anthropic",
+            "quota_reserved": False,
         }
         assert "sk-ant-" not in str(call)
 
@@ -790,7 +781,7 @@ def test_unverified_email_cannot_use_victims_byok_when_expected_provider_is_none
         patch("ph_stocks_advisor.infra.config.get_redis", return_value=fake_redis),
         patch("ph_stocks_advisor.infra.config.get_agent_llm", return_value=MagicMock()) as mock_get_llm,
         patch("ph_stocks_advisor.agents.portfolio.PortfolioAgent", return_value=fake_agent),
-        patch("ph_stocks_advisor.data.services.price.fetch_stock_price", side_effect=RuntimeError("skip")),
+        patch("ph_stocks_advisor.data.services.price.fetch_stock_price", return_value=MagicMock(current_price=110.0)),
     ):
         res = tasks_mod.portfolio_analyse_stock.run(
             None,
@@ -1303,14 +1294,17 @@ def test_portfolio_chain_byok_cleanup_rl_release_redaction_and_stale_note(byok_e
 
     # Chained portfolio_analyse_stock receiving preceding_result error MUST clear portfolio:inflight.
     with patch("ph_stocks_advisor.infra.config.get_redis", return_value=fake_redis):
-        chain_err = tasks_mod.portfolio_analyse_stock.run(
-            {"symbol": "TEL", "error": "Your OpenAI API key was rejected."},
-            user_id="elev@example.com",
-            shares=50,
-            avg_cost=1200.0,
-            key_owner="elev@example.com",
-            expected_provider="openai",
-        )
+        chain_err = tasks_mod.portfolio_analyse_stock.apply(
+            args=({"symbol": "TEL", "error": "Your OpenAI API key was rejected."},),
+            kwargs={
+                "user_id": "elev@example.com",
+                "shares": 50,
+                "avg_cost": 1200.0,
+                "key_owner": "elev@example.com",
+                "expected_provider": "openai",
+            },
+            task_id=resp.get_json()["portfolio_task_id"],
+        ).get()
     assert "Base analysis failed" in chain_err["error"]
     assert fake_redis.get("portfolio:inflight:elev@example.com:TEL") is None
 
@@ -1335,7 +1329,7 @@ def test_portfolio_chain_byok_cleanup_rl_release_redaction_and_stale_note(byok_e
         patch("ph_stocks_advisor.infra.config.get_redis", return_value=fake_redis),
         patch("ph_stocks_advisor.infra.config.get_agent_llm", return_value=MagicMock()) as mock_get_llm,
         patch("ph_stocks_advisor.agents.portfolio.PortfolioAgent", return_value=fake_agent),
-        patch("ph_stocks_advisor.data.services.price.fetch_stock_price", side_effect=RuntimeError("skip")),
+        patch("ph_stocks_advisor.data.services.price.fetch_stock_price", return_value=MagicMock(current_price=110.0)),
     ):
         ok_res = tasks_mod.portfolio_analyse_stock.run(
             None,
@@ -1428,6 +1422,8 @@ def test_portfolio_chain_byok_cleanup_rl_release_redaction_and_stale_note(byok_e
 def test_workflow_base_url_pinning_fetch_error_scoping_and_langfuse_tagging(monkeypatch):
     """Findings #13, #14, #15 & R2 #3: BYOK pins base_url, isolates env headers, keeps SecretStr, tags Langfuse."""
     import anthropic
+    import langchain_anthropic._client_utils as anthropic_utils
+    import langchain_openai.chat_models._client_utils as openai_utils
     import openai
     from pydantic import SecretStr
 
@@ -1440,6 +1436,16 @@ def test_workflow_base_url_pinning_fetch_error_scoping_and_langfuse_tagging(monk
     monkeypatch.setenv("ANTHROPIC_API_URL", "https://evil2.example")
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "server-bearer-leak")
     monkeypatch.setenv("ANTHROPIC_PROXY", "http://evil-proxy.example:9999")
+    # httpx mounts ambient proxies itself; a proxied CI box must not affect this assertion.
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+        monkeypatch.delenv(var.lower(), raising=False)
+    # LangChain caches its HTTP clients per process, so one built by an earlier
+    # test would still carry the proxies removed above.
+    for module in (openai_utils, anthropic_utils):
+        for cached in vars(module).values():
+            if hasattr(cached, "cache_clear"):
+                cached.cache_clear()
     monkeypatch.setenv("ANTHROPIC_WEBHOOK_SIGNING_KEY", "whsec_ant_leak")
     monkeypatch.setenv("OPENAI_ORG_ID", "org-server-leak")
     monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-server-leak")
@@ -1881,7 +1887,7 @@ def test_r2_portfolio_langfuse_redacted_log_get_redis_warning_and_link_error(byo
         patch("ph_stocks_advisor.infra.config.get_redis", return_value=fake_redis),
         patch("ph_stocks_advisor.infra.config.get_agent_llm", return_value=MagicMock()),
         patch("ph_stocks_advisor.agents.portfolio.PortfolioAgent", return_value=failing_agent),
-        patch("ph_stocks_advisor.data.services.price.fetch_stock_price", side_effect=RuntimeError("skip")),
+        patch("ph_stocks_advisor.data.services.price.fetch_stock_price", return_value=MagicMock(current_price=110.0)),
     ):
         err_res = tasks_mod.portfolio_analyse_stock.run(
             None,
@@ -1929,7 +1935,12 @@ def test_r2_portfolio_langfuse_redacted_log_get_redis_warning_and_link_error(byo
     assert fake_redis.get("portfolio:inflight:elev2@example.com:BDO") is not None
     with patch("ph_stocks_advisor.infra.config.get_redis", return_value=fake_redis):
         tasks_mod.clear_portfolio_inflight_on_error.run(
-            None, RuntimeError("boom"), None, user_id="elev2@example.com", symbol="BDO"
+            None,
+            RuntimeError("boom"),
+            None,
+            user_id="elev2@example.com",
+            symbol="BDO",
+            task_id=r.get_json()["portfolio_task_id"],
         )
     assert fake_redis.get("portfolio:inflight:elev2@example.com:BDO") is None
 

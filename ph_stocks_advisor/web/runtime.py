@@ -9,6 +9,7 @@ for Redis inflight-lock keys.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,7 @@ CUTOFF_HOUR_PHT = 15  # 3:00 PM
 INFLIGHT_PREFIX = "analysis:inflight:"
 INFLIGHT_TASK_PREFIX = "analysis:task:"
 PORTFOLIO_INFLIGHT_PREFIX = "portfolio:inflight:"
+PORTFOLIO_CHAIN_PREFIX = "portfolio:chain:"
 INFLIGHT_TTL = 10 * 60  # 10 minutes
 
 
@@ -75,6 +77,22 @@ def inflight_scope_for_analysis(
     return symbol
 
 
+# Delete the lock only while it still belongs to the caller's task. Without the
+# ownership check a slow task whose lock expired would delete the lock of the
+# newer task that replaced it, letting a third duplicate run start.
+_CLEAR_IF_OWNER_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+
+def _clear_if_owner(r: Any, key: str, task_id: str) -> None:
+    """Atomically delete *key* only when it still holds *task_id*."""
+    r.eval(_CLEAR_IF_OWNER_LUA, 1, key, task_id)
+
+
 def claim_base_inflight(r: Any, symbol: str, task_id: str) -> bool:
     """Atomically claim the per-symbol inflight analysis lock via ``SET NX``."""
     return bool(r.set(f"{INFLIGHT_PREFIX}{symbol}", task_id, nx=True, ex=INFLIGHT_TTL))
@@ -91,18 +109,17 @@ def register_base_inflight_task(r: Any, symbol: str, task_id: str) -> None:
     r.set(f"{INFLIGHT_TASK_PREFIX}{task_id}", symbol, ex=INFLIGHT_TTL)
 
 
-def set_chained_base_inflight(r: Any, symbol: str, task_id: str) -> None:
-    """Record a chained base analysis task and its reverse cancel lookup."""
-    r.set(f"{INFLIGHT_PREFIX}{symbol}", task_id, ex=INFLIGHT_TTL)
-    register_base_inflight_task(r, symbol, task_id)
-
-
 def clear_base_inflight(r: Any, symbol: str, task_id: str | None = None) -> None:
-    """Delete the per-symbol inflight lock and optional reverse task mapping."""
-    keys = [f"{INFLIGHT_PREFIX}{symbol}"]
-    if task_id:
-        keys.append(f"{INFLIGHT_TASK_PREFIX}{task_id}")
-    r.delete(*keys)
+    """Release the inflight lock, and the reverse mapping when *task_id* is given.
+
+    With a *task_id* the lock is only released if that task still owns it.
+    """
+    lock_key = f"{INFLIGHT_PREFIX}{symbol}"
+    if task_id is None:
+        r.delete(lock_key)
+        return
+    _clear_if_owner(r, lock_key, task_id)
+    r.delete(f"{INFLIGHT_TASK_PREFIX}{task_id}")
 
 
 def clear_base_inflight_by_task(r: Any, task_id: str) -> None:
@@ -110,12 +127,43 @@ def clear_base_inflight_by_task(r: Any, task_id: str) -> None:
     reverse_key = f"{INFLIGHT_TASK_PREFIX}{task_id}"
     symbol = r.get(reverse_key)
     if symbol:
-        r.delete(f"{INFLIGHT_PREFIX}{symbol}", reverse_key)
+        clear_base_inflight(r, str(symbol), task_id)
 
 
-def set_portfolio_inflight(r: Any, user_id: str, symbol: str, task_id: str) -> None:
-    """Mark a user's portfolio analysis for *symbol* as in flight."""
-    r.set(f"{PORTFOLIO_INFLIGHT_PREFIX}{user_id}:{symbol}", task_id, ex=INFLIGHT_TTL)
+def claim_portfolio_inflight(r: Any, user_id: str, symbol: str, task_id: str) -> bool:
+    """Atomically mark a user's portfolio analysis for *symbol* as in flight.
+
+    Returns ``False`` when one is already running (e.g. a double click).
+    """
+    return bool(r.set(f"{PORTFOLIO_INFLIGHT_PREFIX}{user_id}:{symbol}", task_id, nx=True, ex=INFLIGHT_TTL))
+
+
+def register_portfolio_chain(r: Any, base_task_id: str, user_id: str, symbol: str, portfolio_task_id: str) -> None:
+    """Remember which portfolio marker depends on *base_task_id*.
+
+    Cancelling the base run also stops the linked portfolio task from ever
+    starting, so nothing else would remove its marker before the TTL.
+    """
+    r.set(
+        f"{PORTFOLIO_CHAIN_PREFIX}{base_task_id}",
+        json.dumps([user_id, symbol, portfolio_task_id]),
+        ex=INFLIGHT_TTL,
+    )
+
+
+def clear_portfolio_chain(r: Any, base_task_id: str) -> tuple[str, str] | None:
+    """Drop the portfolio marker that was waiting on a cancelled *base_task_id*.
+
+    Returns ``(symbol, portfolio_task_id)`` of the run that will never start.
+    """
+    key = f"{PORTFOLIO_CHAIN_PREFIX}{base_task_id}"
+    raw = r.get(key)
+    if not raw:
+        return None
+    user_id, symbol, portfolio_task_id = json.loads(raw)
+    clear_portfolio_inflight(r, user_id, symbol, portfolio_task_id)
+    r.delete(key)
+    return symbol, portfolio_task_id
 
 
 def get_portfolio_inflight(r: Any, user_id: str, symbol: str) -> str | None:
@@ -124,6 +172,6 @@ def get_portfolio_inflight(r: Any, user_id: str, symbol: str) -> str | None:
     return str(val) if val else None
 
 
-def clear_portfolio_inflight(r: Any, user_id: str, symbol: str) -> None:
-    """Clear the in-flight portfolio marker for ``(user_id, symbol)``."""
-    r.delete(f"{PORTFOLIO_INFLIGHT_PREFIX}{user_id}:{symbol}")
+def clear_portfolio_inflight(r: Any, user_id: str, symbol: str, task_id: str) -> None:
+    """Clear the in-flight portfolio marker while *task_id* still owns it."""
+    _clear_if_owner(r, f"{PORTFOLIO_INFLIGHT_PREFIX}{user_id}:{symbol}", task_id)

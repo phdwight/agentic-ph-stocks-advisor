@@ -189,7 +189,7 @@ def _csrf(client) -> dict[str, str]:
 def _sign_in_via_email_otp(client, mail: _RecordingSender, email: str) -> None:
     """Complete a real Email OTP login for an existing account on *client*."""
     from ph_stocks_advisor.infra.config import get_repository
-    from ph_stocks_advisor.web.passkey import _LOGIN_CODE_STORE_LOCK, _LOGIN_EMAIL_COOLDOWNS, _email_digest
+    from ph_stocks_advisor.web.passkey import _LOGIN_CODE, _release_email_cooldown
 
     repo = get_repository()
     if repo.get_user_by_email(email) is None:
@@ -197,8 +197,7 @@ def _sign_in_via_email_otp(client, mail: _RecordingSender, email: str) -> None:
 
     with client.session_transaction() as sess:
         sess.pop("pk_lc_sent_at", None)
-    with _LOGIN_CODE_STORE_LOCK:
-        _LOGIN_EMAIL_COOLDOWNS.pop(_email_digest(email.strip().lower()), None)
+    _release_email_cooldown(_LOGIN_CODE, email.strip().lower())
 
     hdr = _csrf(client)
     begin = client.post("/auth/passkey/login/begin", json={"email": email}, headers=hdr)

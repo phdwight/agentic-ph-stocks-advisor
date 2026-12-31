@@ -18,10 +18,10 @@ Model Context Protocol (MCP) server package for the PH Stocks Advisor. It adapts
 
 ## Invariants
 - **Thin Protocol Adapter** (`[__init__.py]`, `[server.py]`): Contains no domain or business logic of its own; every MCP tool delegates directly to existing services in [`ph_stocks_advisor/data/services`](../ph_stocks_advisor/data/services/README.md) and [`ph_stocks_advisor/data/clients`](../ph_stocks_advisor/data/clients/README.md) using `asyncio.to_thread`.
-- **Error Marker Contract** (`[server.py:_SYMBOL_NOT_FOUND_PREFIX]`, `[server.py:validate_symbol]`): `SymbolNotFoundError` exceptions raised during symbol validation must be re-raised as `ValueError` prefixed with `"SymbolNotFoundError: "` so MCP clients can reconstruct `SymbolNotFoundError`, whereas transient `SymbolValidationUnavailableError` exceptions must be re-raised as `ValueError` without that prefix so clients treat them as retryable failures.
+- **Error Marker Contract** (`[server.py:_SYMBOL_NOT_FOUND_PREFIX]`, `[server.py:validate_symbol]`): `SymbolNotFoundError` exceptions raised during symbol validation must be re-raised as `ToolError` prefixed with `"SymbolNotFoundError: "` so MCP clients can reconstruct `SymbolNotFoundError`, whereas transient `SymbolValidationUnavailableError` exceptions must be re-raised as `ToolError` without that prefix so clients treat them as retryable failures.
 
 ## Side Effects
-- **Environment Configuration** (`[server.py:build_server]`): Reads `MCP_HOST` (defaults to `"0.0.0.0"`) and `MCP_PORT` (defaults to `"8000"`) from environment variables.
+- **Environment Configuration** (`[__main__.py:main]`): Reads `MCP_HOST` (defaults to `"0.0.0.0"`) and `MCP_PORT` (defaults to `"8000"`) from environment variables.
 - **Network Listener & Logging** (`[__main__.py:main]`, `[server.py]`): Configures process logging via `configure_logging()`, emits structured `logging` info/warning messages on tool invocation, and binds an HTTP server when started via `server.run(transport="streamable-http")`.
 - **Upstream Data Fetching** (`[server.py]`): Invoking registered tools triggers outbound network requests through the underlying `ph_stocks_advisor.data` services and clients.
 

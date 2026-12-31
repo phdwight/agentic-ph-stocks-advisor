@@ -2,14 +2,16 @@
 Tests for the per-user daily analysis rate limiting.
 
 Verifies that users are limited to ``DAILY_ANALYSIS_LIMIT`` new analyses
-per UTC day, that cached and in-flight results bypass the limit, that
-the counter resets at 00:00 UTC, and that the atomic reserve/release
+per 3 PM-to-3 PM PHT day, that cached and in-flight results bypass the limit, that
+the counter resets at the 3:00 PM PHT close, and that the atomic reserve/release
 mechanism prevents race-condition over-counts.
 """
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -17,6 +19,7 @@ import pytest
 import ph_stocks_advisor.web.app as _app_mod
 import ph_stocks_advisor.web.rate_limit as _rl_mod
 import ph_stocks_advisor.web.tasks as _tasks_mod
+from tests.redis_scripts import run_script
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -65,18 +68,8 @@ class FakeRedis:
     def ping(self) -> bool:
         return True
 
-    def eval(self, script: str, numkeys: int, *args) -> list:  # noqa: A003
-        """Emulate the atomic reserve Lua script."""
-        key = args[0]
-        limit = int(args[1])
-        # ttl = int(args[2])  # ignored in tests
-
-        current = int(self._store.get(key, 0))
-        if current >= limit:
-            return [0, current]
-
-        new = self.incr(key)
-        return [1, new]
+    def eval(self, script: str, numkeys: int, *args):  # noqa: A003
+        return run_script(self, script, numkeys, *args)
 
 
 def _seed_counter(fake_redis: FakeRedis, user_id: str, count: int) -> None:
@@ -401,3 +394,39 @@ class TestAnalyseRateLimit:
         call = mock_dispatch.call_args
         assert call.kwargs["args"] == ["ABC"]
         assert call.kwargs["kwargs"] == {"user_id": "dev@localhost"}
+
+
+@pytest.mark.parametrize(
+    ("now", "label"),
+    [
+        ("2026-07-03T09:00+08:00", "today at 3:00 PM PHT"),
+        ("2026-07-03T15:00+08:00", "tomorrow at 3:00 PM PHT"),  # Friday evening → Saturday, not Monday
+        ("2026-07-04T10:00+08:00", "today at 3:00 PM PHT"),
+    ],
+)
+def test_quota_resets_every_calendar_day(now, label):
+    assert _rl_mod.quota_reset_label(datetime.fromisoformat(now)) == label
+
+
+def test_release_after_expiry_leaves_no_counter_behind(fake_redis):
+    """A stray key without a TTL would skew the user's quota forever."""
+    _rl_mod.release(fake_redis, "user@test.com")
+    assert list(fake_redis.scan_iter("*")) == []
+
+
+class TestTaskQuotaRelease:
+    """A failed analysis refunds only the slot that its own request reserved."""
+
+    @pytest.mark.parametrize(("quota_reserved", "releases"), [(True, 1), (False, 0)])
+    def test_failed_run_refunds_only_a_reserved_slot(self, quota_reserved, releases):
+        from ph_stocks_advisor.web import tasks
+
+        with (
+            patch("ph_stocks_advisor.web.progress.publish_progress"),
+            patch("ph_stocks_advisor.graph.workflow.run_analysis", side_effect=RuntimeError("boom")),
+            patch("ph_stocks_advisor.infra.config.get_redis"),
+            patch("ph_stocks_advisor.web.rate_limit.release") as release,
+            contextlib.suppress(RuntimeError),
+        ):
+            tasks.analyse_stock.run("TEL", user_id="u@x", quota_reserved=quota_reserved)
+        assert release.call_count == releases

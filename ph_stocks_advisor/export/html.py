@@ -18,6 +18,9 @@ from ph_stocks_advisor.export.formatter import (
     OutputFormatter,
     format_timestamp,
     inspect_report_sections,
+    is_separator_line,
+    is_table_line,
+    split_table_row,
 )
 from ph_stocks_advisor.infra.repository import ReportRecord
 
@@ -43,8 +46,8 @@ body{font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-serif;background:
   color:var(--text);line-height:1.65;letter-spacing:-0.01em;padding:2rem;
   -webkit-font-smoothing:antialiased}
 .container{max-width:820px;margin:0 auto;overflow:hidden}
-header{background:rgba(16,14,62,0.85);backdrop-filter:blur(16px);
-  border:1px solid rgba(255,255,255,0.08);border-radius:16px;
+header{background:var(--card);
+  border:1px solid var(--border);border-radius:16px;
   padding:2rem 2.5rem 1.5rem;margin-bottom:1.5rem}
 header h1{font-size:1.75rem;font-weight:800;letter-spacing:-0.03em;margin-bottom:.35rem}
 header .meta{font-size:.8rem;color:var(--text-muted)}
@@ -53,11 +56,11 @@ header .meta{font-size:.8rem;color:var(--text-muted)}
   text-transform:lowercase;letter-spacing:0.03em}
 .badge{display:inline-block;padding:.35rem 1.3rem;border-radius:999px;font-weight:700;
   font-size:.85rem;color:#fff;letter-spacing:0.04em}
-.badge.buy{background:var(--emerald);box-shadow:0 2px 12px rgba(114,170,238,0.3)}
-.badge.not-buy{background:var(--crimson);box-shadow:0 2px 12px rgba(200,160,64,0.3)}
+.badge.buy{background:var(--emerald)}
+.badge.not-buy{background:var(--crimson)}
 main{display:flex;flex-direction:column;gap:1.2rem}
-section{background:var(--card);backdrop-filter:blur(16px);
-  border:1px solid rgba(255,255,255,0.08);border-radius:16px;padding:2rem 2.2rem}
+section{background:var(--card);
+  border:1px solid var(--border);border-radius:16px;padding:2rem 2.2rem}
 section h2{font-size:.95rem;font-weight:700;color:var(--text);letter-spacing:-0.01em;
   padding-bottom:.6rem;margin-bottom:1rem;border-bottom:1px solid var(--border)}
 section p,section li{font-size:.88rem;color:var(--text-sec);line-height:1.75}
@@ -65,6 +68,11 @@ section p{margin-bottom:.6rem}
 section ul{padding-left:1.2rem;margin:.4rem 0 .6rem}
 section li{margin-bottom:.35rem;padding-left:.3rem}
 section strong{font-weight:600;color:var(--text)}
+section table{width:100%;border-collapse:collapse;margin:.8rem 0;font-size:.82rem}
+section table.metrics-table{width:auto;min-width:280px;max-width:100%}
+section th,section td{padding:.5rem .8rem;text-align:left;border-bottom:1px solid var(--border);
+  color:var(--text-sec)}
+section th{font-weight:600;color:var(--text)}
 footer{text-align:center;padding:2rem 0;font-size:.7rem;color:var(--text-muted);
   border-top:1px solid var(--border);margin-top:1.5rem;line-height:1.6}
 footer .disclaimer{margin-bottom:.3rem}
@@ -73,7 +81,7 @@ footer .version{margin-top:.3rem;opacity:.5;font-size:.65rem}
 @media print{body{padding:0;background:#fff;color:#222}
   section{background:#fff;border:1px solid #ddd}
   header{background:#f5f5f5;border:1px solid #ddd}
-  .badge.buy{background:#4488cc}.badge.not-buy{background:#b8962e}}
+  }
 """
 
 
@@ -92,16 +100,6 @@ def _md_bold_to_html(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
 
 
-def _is_table_line(line: str) -> bool:
-    """Return *True* if *line* looks like part of a Markdown table."""
-    return line.startswith("|") and line.endswith("|")
-
-
-def _is_separator_line(line: str) -> bool:
-    """Return *True* for table separator rows like ``|---|---|``."""
-    return bool(re.match(r"^\|[\s:|-]+\|$", line))
-
-
 def _render_table(rows: list[str]) -> str:
     """Convert collected Markdown table lines into an HTML ``<table>``.
 
@@ -111,17 +109,17 @@ def _render_table(rows: list[str]) -> str:
     # Count columns from the first non-separator row.
     col_count = 0
     for row in rows:
-        if not _is_separator_line(row):
-            col_count = len([c for c in row.strip("|").split("|")])
+        if not is_separator_line(row):
+            col_count = len(split_table_row(row))
             break
 
     table_cls = "metrics-table" if col_count <= 2 else "wide-table"
     html_parts: list[str] = [f'<table class="{table_cls}">']
     header_done = False
     for row in rows:
-        if _is_separator_line(row):
+        if is_separator_line(row):
             continue
-        cells = [c.strip() for c in row.strip("|").split("|")]
+        cells = split_table_row(row)
         if not header_done:
             html_parts.append("<thead><tr>")
             html_parts.extend(f"<th>{_md_bold_to_html(_esc(c))}</th>" for c in cells)
@@ -154,7 +152,7 @@ def _body_to_html(body: str) -> str:
         line = re.sub(r"-{2,}\s*$", "", line)
 
         # ---- Markdown table rows ----
-        if _is_table_line(line):
+        if is_table_line(line):
             if in_list:
                 parts.append("</ul>")
                 in_list = False

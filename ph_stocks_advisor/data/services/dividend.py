@@ -72,6 +72,13 @@ def _build_sustainability_note(
     return " ".join(parts)
 
 
+def _two_year_trend(prev_key: str, previous: float, cur_key: str, current: float) -> dict[str, float]:
+    """Year → value mapping; a zero previous year means "not reported", so it is left out."""
+    trend = {prev_key: float(previous)} if previous else {}
+    trend[cur_key] = float(current)
+    return trend
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -100,8 +107,9 @@ def fetch_dividend_info(symbol: str) -> DividendInfo:
     is_reit = bool(profile.get("isREIT", False)) if profile else False
 
     if div_yield_raw > 0 and profile:
-        # DragonFi dividend yield is a percentage (e.g. 5.54) → normalise to decimal
-        div_yield = div_yield_raw / 100.0 if div_yield_raw > 1 else div_yield_raw
+        # DragonFi always reports dividend yield as a percentage — 5.54 means
+        # 5.54%, and 0.8 means 0.8% (not 80%) → normalise to decimal.
+        div_yield = div_yield_raw / 100.0
 
         current_price = float(profile.get("price", 0) or 0)
         shares_outstanding = float(profile.get("sharesOutstanding", 0) or 0)
@@ -225,9 +233,9 @@ def fetch_dividend_info(symbol: str) -> DividendInfo:
             ni = fin.get("net_income") or (0.0, 0.0)
             rev = fin.get("revenue") or (0.0, 0.0)
             if ni[0]:  # type: ignore[index]
-                ni_trend = {prev_key: float(ni[1]), cur_key: float(ni[0])}  # type: ignore[index]
+                ni_trend = _two_year_trend(prev_key, ni[1], cur_key, ni[0])  # type: ignore[index]
             if rev[0]:  # type: ignore[index]
-                rev_trend = {prev_key: float(rev[1]), cur_key: float(rev[0])}  # type: ignore[index]
+                rev_trend = _two_year_trend(prev_key, rev[1], cur_key, rev[0])  # type: ignore[index]
         if announcements or ni_trend:
             return DividendInfo(
                 symbol=symbol,

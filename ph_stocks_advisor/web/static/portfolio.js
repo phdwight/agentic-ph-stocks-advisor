@@ -162,7 +162,7 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const resp = await fetch(`/api/holdings/${encodeURIComponent(symbol)}`, {
           method: "DELETE",
-          headers: { "X-CSRFToken": _csrfToken() },
+          headers: { Accept: "application/json", "X-CSRFToken": _csrfToken() },
         });
         if (!resp.ok) {
           const data = await resp.json().catch(() => ({}));
@@ -178,6 +178,8 @@ document.addEventListener("DOMContentLoaded", () => {
         // Clear form fields.
         document.getElementById("holding-shares").value = "";
         document.getElementById("holding-avg-cost").value = "";
+      } catch {
+        showError("Network error. Please try again.");
       } finally {
         deleteBtn.disabled = false;
       }
@@ -192,6 +194,8 @@ document.addEventListener("DOMContentLoaded", () => {
   let submitAction = "analyse"; // default
   const saveBtn = document.getElementById("holding-save-btn");
   const analyseBtn = document.getElementById("holding-analyse-btn");
+  // The server renders it disabled during the cooldown and before the cutoff.
+  const analyseUnavailable = Boolean(analyseBtn?.disabled);
 
   if (saveBtn) {
     saveBtn.addEventListener("click", () => { submitAction = "save"; });
@@ -226,6 +230,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const saveResp = await fetch(`/api/holdings/${encodeURIComponent(symbol)}`, {
         method: "POST",
         headers: {
+          Accept: "application/json",
           "Content-Type": "application/json",
           "X-CSRFToken": _csrfToken(),
         },
@@ -249,18 +254,13 @@ document.addEventListener("DOMContentLoaded", () => {
         `/api/portfolio-analyse/${encodeURIComponent(symbol)}`,
         {
           method: "POST",
-          headers: { "X-CSRFToken": _csrfToken() },
+          headers: { Accept: "application/json", "X-CSRFToken": _csrfToken() },
         }
       );
       if (!analyseResp.ok) {
         const data = await analyseResp.json().catch(() => ({}));
         if (_redirectIfUnauthorized(analyseResp, data)) return;
-        // On cooldown (429): save succeeded, close modal, show info inline.
-        if (analyseResp.status === 429) {
-          closeModal();
-          return;
-        }
-        showError(data.error || "Failed to start portfolio analysis.");
+        showError(`Position saved. ${data.error || "Failed to start portfolio analysis."}`);
         return;
       }
 
@@ -278,7 +278,7 @@ document.addEventListener("DOMContentLoaded", () => {
       showError("Network error. Please try again.");
     } finally {
       if (saveBtn) saveBtn.disabled = false;
-      if (analyseBtn) analyseBtn.disabled = false;
+      if (analyseBtn) analyseBtn.disabled = analyseUnavailable;
       submitAction = "analyse"; // reset default
     }
   });
@@ -317,7 +317,13 @@ document.addEventListener("DOMContentLoaded", () => {
           // Fetch the portfolio report.
           const reportResp = await fetch(
             `/api/portfolio-report/${encodeURIComponent(symbol)}`
-          );
+          ).catch(() => null);
+          if (!reportResp) {
+            // Polling has ended, so nothing else would clear the spinner.
+            hideInlineProgress();
+            showInlineError("Your analysis is ready but couldn't be loaded. Refresh the page to see it.");
+            return;
+          }
           const reportData = await reportResp.json().catch(() => ({}));
           if (_redirectIfUnauthorized(reportResp, reportData)) return;
 
@@ -325,6 +331,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
           if (reportData.report && reportData.report.analysis) {
             displayPortfolioReport(reportData.report, shares, avgCost);
+          } else {
+            showInlineError("Your analysis is ready but couldn't be loaded. Refresh the page to see it.");
           }
         }
       } catch {

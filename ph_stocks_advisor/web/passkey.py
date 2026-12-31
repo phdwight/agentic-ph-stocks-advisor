@@ -123,24 +123,32 @@ _CODE_RESEND_COOLDOWN_SECONDS = 60
 _SIGNUP_CODE_KEEP = 2
 _LOGIN_CODE_KEEP = 1
 
-# Server-side guards for 1-minute single-use login passcodes:
-#  - Replay guard (consumed token IDs)
-#  - Atomic attempt counter per token ID (defeats cookie-replay & race brute-force)
-#  - Per-email send cooldown (defeats cross-session mail-bombing & quota DoS)
+# Server-side guards for emailed codes:
+#  - Replay guard for single-use login codes (consumed token IDs)
+#  - Atomic attempt counter per token ID, for login and sign-up codes (defeats
+#    cookie-replay & race brute-force: each guess takes its slot *before* it
+#    is compared, so parallel requests cannot share one)
+#  - Per-email send cooldown, for login and sign-up codes (defeats
+#    cross-session mail-bombing & quota DoS)
 # All three use Redis when available and write through to lock-guarded
 # in-process maps so a transient Redis blip cannot fail open on the same worker.
 _USED_LOGIN_CODE_PREFIX = "auth:login_code:used:"
 _LOGIN_CODE_ATTEMPTS_PREFIX = "auth:login_code:attempts:"
-_LOGIN_EMAIL_COOLDOWN_PREFIX = "auth:login_code:cooldown:"
 _LOGIN_CODE_STORE_LOCK = threading.Lock()
 _USED_LOGIN_CODES: dict[str, float] = {}
 _LOGIN_CODE_ATTEMPTS: dict[str, tuple[int, float]] = {}
-_LOGIN_EMAIL_COOLDOWNS: dict[str, float] = {}
+_EMAIL_COOLDOWNS: dict[str, float] = {}
 
 # Session-key prefixes for the two independent code flows, so a pending
 # sign-up code and a pending sign-in code never overwrite each other.
 _SIGNUP_CODE = "pk_vc"
 _LOGIN_CODE = "pk_lc"
+
+# Per-flow Redis key prefixes for the per-email send cooldown.
+_EMAIL_COOLDOWN_PREFIXES = {
+    _SIGNUP_CODE: "auth:signup_code:cooldown:",
+    _LOGIN_CODE: "auth:login_code:cooldown:",
+}
 
 # This regex only rejects malformed input (local@domain.tld, no spaces, a dot
 # in the domain); deliverability is proven by the verification code itself.
@@ -272,7 +280,7 @@ def _reset_login_code_guards() -> None:
     with _LOGIN_CODE_STORE_LOCK:
         _USED_LOGIN_CODES.clear()
         _LOGIN_CODE_ATTEMPTS.clear()
-        _LOGIN_EMAIL_COOLDOWNS.clear()
+        _EMAIL_COOLDOWNS.clear()
 
 
 def _consume_login_code_token(token_id: str, expires_at: float) -> bool:
@@ -348,40 +356,60 @@ def _record_login_code_attempt(token_id: str, expires_at: float) -> int:
             return count
 
 
-def _set_login_email_cooldown(email: str, now: float) -> None:
-    """Record a 60-second server-side per-email send cooldown after a send."""
-    digest = _email_digest(email)
+def _refund_login_code_attempt(token_id: str) -> None:
+    """Give back the attempt taken for a guess that turned out to be correct."""
+    with _LOGIN_CODE_STORE_LOCK:
+        prev = _LOGIN_CODE_ATTEMPTS.get(token_id)
+        if prev:
+            _LOGIN_CODE_ATTEMPTS[token_id] = (max(0, prev[0] - 1), prev[1])
+    try:
+        get_redis().decr(f"{_LOGIN_CODE_ATTEMPTS_PREFIX}{token_id}")
+    except Exception:
+        logger.warning("Redis unavailable while refunding an email-code attempt.")
+
+
+def _reserve_email_cooldown(prefix: str, email: str) -> int | None:
+    """Atomically start the 60-second per-email send cooldown for flow *prefix*.
+
+    Returns ``None`` when the caller may send, or the remaining seconds when a
+    code was already sent (or is being sent) to *email* from any session.
+    Reserving *before* the send closes the gap in which parallel requests all
+    see "no cooldown" and each send an email; ``_release_email_cooldown``
+    undoes the reservation when the send fails.
+    """
+    now = _now_ts()
+    key = f"{_EMAIL_COOLDOWN_PREFIXES[prefix]}{_email_digest(email)}"
     until = now + _CODE_RESEND_COOLDOWN_SECONDS
     with _LOGIN_CODE_STORE_LOCK:
-        for k in [k for k, exp in _LOGIN_EMAIL_COOLDOWNS.items() if exp <= now]:
-            _LOGIN_EMAIL_COOLDOWNS.pop(k, None)
-        _LOGIN_EMAIL_COOLDOWNS[digest] = until
+        for k in [k for k, exp in _EMAIL_COOLDOWNS.items() if exp <= now]:
+            _EMAIL_COOLDOWNS.pop(k, None)
+        local_until = _EMAIL_COOLDOWNS.get(key, 0.0)
+        if local_until > now:
+            return max(1, math.ceil(local_until - now))
+        _EMAIL_COOLDOWNS[key] = until
     try:
-        get_redis().set(f"{_LOGIN_EMAIL_COOLDOWN_PREFIX}{digest}", str(until), ex=_CODE_RESEND_COOLDOWN_SECONDS)
+        r = get_redis()
+        if r.set(key, str(until), nx=True, ex=_CODE_RESEND_COOLDOWN_SECONDS):
+            return None
+        raw = r.get(key)
+        other_until = float(raw) if raw is not None else now  # type: ignore[arg-type]
     except Exception:
-        logger.warning("Redis unavailable for login-code email cooldown; using in-process store.")
-
-
-def _login_email_cooldown_remaining(email: str) -> int | None:
-    """Return remaining cooldown seconds for *email* across all sessions, or ``None``."""
-    now = _now_ts()
-    digest = _email_digest(email)
+        logger.warning("Redis unavailable for email-code cooldown; using in-process store.")
+        return None
     with _LOGIN_CODE_STORE_LOCK:
-        expired = [k for k, exp in _LOGIN_EMAIL_COOLDOWNS.items() if exp <= now]
-        for k in expired:
-            _LOGIN_EMAIL_COOLDOWNS.pop(k, None)
-        local_until = _LOGIN_EMAIL_COOLDOWNS.get(digest, 0.0)
-    redis_until = 0.0
+        _EMAIL_COOLDOWNS[key] = other_until  # mirror the reservation another process made
+    return max(1, math.ceil(other_until - now))
+
+
+def _release_email_cooldown(prefix: str, email: str) -> None:
+    """Undo a reservation made by :func:`_reserve_email_cooldown`."""
+    key = f"{_EMAIL_COOLDOWN_PREFIXES[prefix]}{_email_digest(email)}"
+    with _LOGIN_CODE_STORE_LOCK:
+        _EMAIL_COOLDOWNS.pop(key, None)
     try:
-        raw = get_redis().get(f"{_LOGIN_EMAIL_COOLDOWN_PREFIX}{digest}")
-        if raw is not None:
-            redis_until = float(raw)  # type: ignore[arg-type]
+        get_redis().delete(key)
     except Exception:
-        logger.debug("Redis unavailable for login-code email cooldown lookup; using in-process store.")
-    until = max(local_until, redis_until)
-    if until > now:
-        return max(1, math.ceil(until - now))
-    return None
+        logger.warning("Redis unavailable while releasing the email-code cooldown.")
 
 
 def _active_login_code_window(email: str) -> tuple[int, float] | None:
@@ -416,9 +444,10 @@ def _send_code(
 ) -> ResponseReturnValue | None:
     """Generate, email and store a fresh code under *prefix*.
 
-    Returns ``None`` on success, or the error response to hand back. Session
-    and cooldown state are only touched after a successful send, so a failed
-    send neither leaves a code behind nor starts the cooldown.
+    Returns ``None`` on success, or the error response to hand back. The
+    caller holds the per-email cooldown reservation; it is released again on
+    failure, and session state is only touched after a successful send, so a
+    failed send neither leaves a code behind nor blocks a retry.
     """
     code = f"{secrets.randbelow(1_000_000):06d}"
     expires_minutes = max(1, ttl_seconds // 60)
@@ -426,6 +455,7 @@ def _send_code(
         subject, html = build(code=code, expires_minutes=expires_minutes)
         get_email_sender().send(to=email, subject=subject, html=html)
     except EmailSendError as exc:
+        _release_email_cooldown(prefix, email)
         # Provider quota/credit exhausted retries can't fix this, so tell the
         # user plainly and log the real cause (not a generic "send failed").
         if email_failure_is_quota(exc):
@@ -434,6 +464,7 @@ def _send_code(
         logger.error("Failed to send email code to %s: %s", email, exc, exc_info=True)
         return jsonify({"error": send_err}), 502
     except Exception:
+        _release_email_cooldown(prefix, email)
         # An unexpected bug in the mail path — never a raw 500 to the user, and
         # the traceback names the real fault in the log.
         logger.error("Unexpected error sending email code to %s", email, exc_info=True)
@@ -451,7 +482,6 @@ def _send_code(
                 if old_id:
                     _consume_login_code_token(old_id, float(old["e"]))
         codes = []
-        _set_login_email_cooldown(email, now)
     else:
         codes = prev_codes if session.get(f"{prefix}_email") == email else []
         codes = [c for c in codes if now < c["e"]]
@@ -475,13 +505,21 @@ def _verify_code(prefix: str, email: str, code: str) -> bool:
     if attempts >= _CODE_MAX_ATTEMPTS:
         return False
     now = _now_ts()
-    live = [c["h"] for c in codes if now < c["e"]]
+    live = [c for c in codes if now < c["e"]]
     if not live:
+        return False
+    # The session lives in a client-side cookie, so replaying an old cookie
+    # would reset the session counter; the server-side one cannot be rewound.
+    token_id = live[-1].get("j") or live[-1]["h"]
+    if _get_login_code_attempts(token_id) >= _CODE_MAX_ATTEMPTS:
+        return False
+    if _record_login_code_attempt(token_id, float(live[-1]["e"])) > _CODE_MAX_ATTEMPTS:
         return False
     if code:
         guess = _code_hash(prefix, code, email)
         # Compare against every live hash (no early exit) to keep timing flat.
-        if sum(hmac.compare_digest(guess, h) for h in live) > 0:
+        if sum(hmac.compare_digest(guess, c["h"]) for c in live) > 0:
+            _refund_login_code_attempt(token_id)
             return True
     session[f"{prefix}_attempts"] = attempts + 1
     return False
@@ -517,6 +555,11 @@ def _verify_login_code(email: str, code: str) -> tuple[bool, str | None, bool]:
         session[f"{_LOGIN_CODE}_attempts"] = max(attempts, server_attempts)
         return False, _BAD_LOGIN_CODE_ERR, False
 
+    server_attempts = _record_login_code_attempt(primary_id, float(primary["e"]))
+    if server_attempts > _CODE_MAX_ATTEMPTS:
+        session[f"{_LOGIN_CODE}_attempts"] = max(attempts, server_attempts)
+        return False, _BAD_LOGIN_CODE_ERR, False
+
     matched: dict | None = None
     if code:
         guess = _code_hash(_LOGIN_CODE, code, email)
@@ -526,9 +569,8 @@ def _verify_login_code(email: str, code: str) -> tuple[bool, str | None, bool]:
                 matched = entry
 
     if matched is None:
-        new_attempts = _record_login_code_attempt(primary_id, float(primary["e"]))
-        session[f"{_LOGIN_CODE}_attempts"] = max(attempts + 1, new_attempts)
-        if new_attempts >= _CODE_MAX_ATTEMPTS:
+        session[f"{_LOGIN_CODE}_attempts"] = max(attempts + 1, server_attempts)
+        if server_attempts >= _CODE_MAX_ATTEMPTS:
             _consume_login_code_token(primary_id, float(primary["e"]))
         return False, _BAD_LOGIN_CODE_ERR, False
 
@@ -585,6 +627,8 @@ def register_send_code() -> ResponseReturnValue:
 
     if _in_cooldown(_SIGNUP_CODE):
         return jsonify({"error": _CODE_COOLDOWN_ERR}), 429
+    if _reserve_email_cooldown(_SIGNUP_CODE, email) is not None:
+        return jsonify({"error": _CODE_COOLDOWN_ERR}), 429
 
     err = _send_code(
         _SIGNUP_CODE,
@@ -618,7 +662,7 @@ def register_begin() -> ResponseReturnValue:
         existing = repo.list_webauthn_credentials(oid)
     else:
         email = _str_field(data, "email").lower()
-        name = _str_field(data, "name") or email
+        name = _str_field(data, "name")[:200] or email
         if not _valid_email(email):
             return jsonify({"error": _INVALID_EMAIL_ERR}), 400
         # Creating a NEW account requires accepting the disclaimer. Enforced
@@ -695,6 +739,10 @@ def register_complete() -> ResponseReturnValue:
     if is_new:
         # The email was proven reachable at register/begin — retire the code.
         _clear_signup_code_state()
+        # The prompt can stay open for minutes; the same person may have signed
+        # up on another device meanwhile. A second account would hide the first.
+        if repo.get_user_by_email(email) is not None:
+            return jsonify({"error": _GENERIC_REG_ERR}), 409
         # Persist proof of consent: which version of the terms, and when.
         repo.save_user(
             UserRecord(
@@ -759,19 +807,14 @@ def _issue_login_code_response(
     if include_ok:
         body["ok"] = True
 
-    email_retry = _login_email_cooldown_remaining(email)
     session_cooling = _in_cooldown(_LOGIN_CODE)
-    if session_cooling or email_retry is not None:
+    retry_after = _cooldown_remaining(_LOGIN_CODE) if session_cooling else _reserve_email_cooldown(_LOGIN_CODE, email)
+    if retry_after is not None:
         if allow_reuse:
             window = _active_login_code_window(email)
             if window is not None:
                 expires_in, expires_at = window
                 return jsonify({**body, "sent": False, "expires_in": expires_in, "expires_at": expires_at})
-        retry_after = max(
-            _cooldown_remaining(_LOGIN_CODE) if session_cooling else 0,
-            email_retry or 0,
-            1,
-        )
         return jsonify({"error": _CODE_COOLDOWN_ERR, "retry_after": retry_after}), 429
 
     err = _send_code(
@@ -851,7 +894,7 @@ def login_complete() -> ResponseReturnValue:
 
     stored = repo.get_webauthn_credential(cred_id) if isinstance(cred_id, str) and cred_id else None
     if stored is None:
-        # Unknown credential — covers decoy and any tampering, uniformly.
+        # Unknown credential or tampering — answered like any other failure.
         return jsonify({"error": _GENERIC_LOGIN_ERR}), 401
 
     try:

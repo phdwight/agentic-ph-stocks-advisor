@@ -72,10 +72,8 @@ def detect_price_catalysts(profile: dict[str, Any] | None) -> list[str]:
     if high52 > 0 and price > 0:
         gap_to_high = ((high52 - price) / high52) * 100
         if gap_to_high < s.catalyst_near_high_pct:
-            catalysts.append(
-                f"Price is within {gap_to_high:.1f}% of its 52-week high "
-                f"(₱{high52}), indicating strong buying pressure."
-            )
+            position = "at or above" if gap_to_high <= 0 else f"within {gap_to_high:.1f}% of"
+            catalysts.append(f"Price is {position} its 52-week high (₱{high52}), indicating strong buying pressure.")
 
     return catalysts
 

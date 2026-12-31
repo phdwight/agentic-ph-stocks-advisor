@@ -92,6 +92,11 @@ def fetch_controversy_info(symbol: str) -> ControversyInfo:
         elif last_price < avg_price * s.distress_multiplier:
             under_pct = round((1 - s.distress_multiplier) * 100)
             risk_factors.append(f"Current price is >{under_pct}% below 52-week average — potential distress")
+    else:
+        # An empty result must not read as "no anomalies found".
+        risk_factors.append(
+            "Price history unavailable this run — spike, volatility and 52-week-average checks could not be performed."
+        )
 
     # Fetch recent news from DragonFi
     news_items = fetch_stock_news(symbol, page_size=5)

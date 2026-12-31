@@ -48,13 +48,41 @@ return {1, new}
 """
 
 
-def _seconds_until_next_cutoff() -> int:
-    """Seconds from now until the next 3:00 PM PHT (UTC+8)."""
-    now_pht = datetime.now(tz=_PHT)
+# Lua script: atomically give a slot back, never going below zero and never
+# creating a key (a bare DECR on an expired counter would leave one behind
+# without a TTL).
+_RELEASE_LUA = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+if current <= 0 then
+    return 0
+end
+return redis.call('DECR', KEYS[1])
+"""
+
+
+def next_quota_reset(now: datetime | None = None) -> datetime:
+    """Next 3:00 PM PHT — when every daily counter rolls over.
+
+    Unlike report freshness, the quota resets *every* calendar day, weekends
+    included, so this is deliberately not trading-day aware.
+    """
+    now_pht = (now or datetime.now(tz=_PHT)).astimezone(_PHT)
     cutoff_pht = now_pht.replace(hour=_CUTOFF_HOUR_PHT, minute=0, second=0, microsecond=0)
     if now_pht >= cutoff_pht:
         cutoff_pht += timedelta(days=1)
-    return int((cutoff_pht - now_pht).total_seconds())
+    return cutoff_pht
+
+
+def quota_reset_label(now: datetime | None = None) -> str:
+    """Human label for :func:`next_quota_reset`, e.g. ``"tomorrow at 3:00 PM PHT"``."""
+    now_pht = (now or datetime.now(tz=_PHT)).astimezone(_PHT)
+    day = "today" if next_quota_reset(now_pht).date() == now_pht.date() else "tomorrow"
+    return f"{day} at 3:00 PM PHT"
+
+
+def _seconds_until_next_cutoff() -> int:
+    """Seconds from now until the next 3:00 PM PHT (UTC+8), at least 1."""
+    return max(1, int((next_quota_reset() - datetime.now(tz=_PHT)).total_seconds()))
 
 
 def _daily_key(user_id: str) -> str:
@@ -117,12 +145,7 @@ def release(
 
     Returns the count after the release.
     """
-    key = _daily_key(user_id)
-    new_count = r.decr(key)
-    if new_count < 0:  # type: ignore[operator]
-        r.set(key, "0")
-        new_count = 0
-    return new_count  # type: ignore[return-value]
+    return int(r.eval(_RELEASE_LUA, 1, _daily_key(user_id)))  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------

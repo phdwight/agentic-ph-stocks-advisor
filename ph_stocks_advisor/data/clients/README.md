@@ -1,7 +1,7 @@
 # clients
 
 ## Overview
-Provides third-party API and web-scraping clients for fetching Philippine Stock Exchange (PSE) market data, fundamentals, dividend disclosures, technical performance metrics, and macro news from DragonFi, PSE EDGE, TradingView, and Tavily, with symbol validation, multi-source fallback resolution, and process-lifetime memoization of stable registry mappings.
+Provides third-party API and web-scraping clients for fetching Philippine Stock Exchange (PSE) market data, fundamentals, dividend disclosures, technical performance metrics, and macro news from DragonFi, PSE EDGE, TradingView, BSP, and Tavily, with symbol validation, multi-source fallback resolution, and process-lifetime memoization of stable registry mappings.
 
 ## Interface
 - `[dragonfi.py:SymbolValidationUnavailableError]` - Exception raised when PSE listing status cannot be verified due to transient upstream failure.
@@ -33,7 +33,7 @@ Provides third-party API and web-scraping clients for fetching Philippine Stock 
 
 ## Invariants
 - `[dragonfi.py:_fetch_all_stock_codes]` - Only non-empty stock code sets are cached in `_STOCK_CODES_CACHE`; empty responses from DragonFi outages are never cached.
-- `[dragonfi.py:validate_pse_symbol]` - Strips `'.PS'` and uppercases symbols; raises `SymbolNotFoundError` only when DragonFi's full stock list is populated and all probes (DragonFi list, DragonFi profile, PSE EDGE) miss, otherwise raises `SymbolValidationUnavailableError` when upstream sources are unreachable.
+- `[dragonfi.py:validate_pse_symbol]` - Normalises symbols via `normalize_symbol()`; raises `SymbolNotFoundError` only when DragonFi's full stock list is populated and all probes (DragonFi list, DragonFi profile, PSE EDGE) miss, otherwise raises `SymbolValidationUnavailableError` when upstream sources are unreachable.
 - `[dragonfi.py:_extract_annual_values]` - Filters out non-digit keys, keys containing `'_'`, and `None` values so YoY change keys (`'2020_YoY'`) and metadata keys are excluded from annual series.
 - `[pse_edge.py:symbol_exists]` - Returns `None` on HTTP/network errors rather than `False` so callers never confuse an unreachable endpoint with `'not listed'`.
 - `[pse_edge.py:is_reit_from_edge]` - Determines REIT status strictly from deterministic registry signals (company name containing `'REIT'` or Company Description matching `'real estate investment trust'`) and returns `None` on upstream failure; caches only definitive boolean results in `_IS_REIT_CACHE`.

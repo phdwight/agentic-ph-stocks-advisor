@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from ph_stocks_advisor.data.models import format_price
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,7 +88,8 @@ def _detect_notable_candles(
                 (
                     abs(body_pct),
                     f"{date_str}: Large {direction} candle — "
-                    f"O:{o:.2f} H:{h:.2f} L:{lo:.2f} C:{c:.2f} ({body_pct:+.1f}%)",
+                    f"O:{format_price(o)} H:{format_price(h)} L:{format_price(lo)} C:{format_price(c)} "
+                    f"({body_pct:+.1f}%)",
                 )
             )
 
@@ -111,7 +114,8 @@ def _detect_gaps(df: pd.DataFrame, *, gap_threshold_pct: float = 2.0) -> list[st
             date_str = dates[i].strftime("%Y-%m-%d")  # type: ignore[union-attr]
             direction = "gap-UP" if gap_pct > 0 else "gap-DOWN"
             results.append(
-                f"{date_str}: {direction} of {gap_pct:+.1f}% (prev close {prev_close:.2f} → open {today_open:.2f})"
+                f"{date_str}: {direction} of {gap_pct:+.1f}% "
+                f"(prev close {format_price(prev_close)} → open {format_price(today_open)})"
             )
 
     return results
@@ -193,7 +197,9 @@ def _detect_consecutive_pressure(
 
     for i in range(len(df)):
         o, c = float(opens[i]), float(closes[i])
-        if o == 0:
+        if o == 0 or c == o:
+            # No price, or a flat candle (typical of illiquid no-trade days):
+            # neither buying nor selling pressure, so the streak ends here.
             _flush()
             continue
         day_pct = ((c - o) / o) * 100

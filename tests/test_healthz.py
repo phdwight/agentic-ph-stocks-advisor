@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import ph_stocks_advisor.web.app as _app_mod
+from tests.redis_scripts import run_script
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -53,15 +54,8 @@ class FakeRedis:
     def scan_iter(self, pattern: str) -> list[str]:
         return []
 
-    def eval(self, script: str, numkeys: int, *args) -> list:  # noqa: A003
-        """Emulate the atomic reserve Lua script."""
-        key = args[0]
-        limit = int(args[1])
-        current = int(self._store.get(key, 0))
-        if current >= limit:
-            return [0, current]
-        new = self.incr(key)
-        return [1, new]
+    def eval(self, script: str, numkeys: int, *args):  # noqa: A003
+        return run_script(self, script, numkeys, *args)
 
 
 class FailingRedis(FakeRedis):

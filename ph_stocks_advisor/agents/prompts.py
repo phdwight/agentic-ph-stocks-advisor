@@ -118,7 +118,8 @@ ex-date, and payment date explicitly.
 If this list is non-empty, each entry is a structured record from the PSE EDGE
 company dividends page with these key fields:
   • ``dividend_rate`` — the exact amount per share (e.g. "Php0.62")
-  • ``ex_date`` — the ex-dividend date (last day to buy to receive the dividend)
+  • ``ex_date`` — the ex-dividend date (first day the stock trades without the dividend;
+    an investor must buy BEFORE this date to receive it)
   • ``payment_date`` — the date the dividend will be paid out
   • ``dividend_type`` — Cash or Stock
 You MUST present these clearly in your analysis. For the most recent
@@ -547,7 +548,7 @@ The investor holds the following position in **{symbol}**:
 - **Shares held:** {shares:,.0f}
 - **Average cost per share:** ₱{avg_cost:,.4f}
 - **Total invested:** ₱{total_cost:,.4f}
-- **Current price:** ₱{current_price:,.2f}
+- **Current price:** ₱{current_price:,.4f}
 - **Unrealised P/L:** ₱{unrealised_pl:,.2f} ({unrealised_pl_pct:+.1f}%)
 
 Below is the **latest stock analysis report** for {symbol}:

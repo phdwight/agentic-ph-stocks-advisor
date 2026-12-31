@@ -337,7 +337,7 @@
     if (!document.getElementById("analyse-form")) {
       const TASKS_KEY = "ph_advisor_tasks";
       const STALE_NOTICE_KEY = "ph_advisor_stale_notice";
-      const TASK_STALE_MS = 10 * 60 * 1000;
+      const TASK_STALE_MS = 11 * 60 * 1000; // keep in step with STALE_MS in app.js
       const inflightSidebarClicks = new Set();
 
       document.addEventListener("click", async (e) => {
@@ -382,6 +382,7 @@
           const resp = await fetch("/analyse", {
             method: "POST",
             headers: {
+              Accept: "application/json",
               "Content-Type": "application/x-www-form-urlencoded",
               "X-CSRFToken": document.querySelector('meta[name="csrf-token"]')?.content || "",
             },

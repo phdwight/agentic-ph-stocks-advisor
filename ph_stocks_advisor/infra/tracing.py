@@ -23,6 +23,8 @@ import logging
 import os
 from typing import Any
 
+from ph_stocks_advisor.infra.config import _env
+
 logger = logging.getLogger(__name__)
 
 
@@ -30,7 +32,7 @@ _FALSY = {"0", "false", "no", "off", ""}
 
 
 def _tracing_enabled() -> bool:
-    if not os.getenv("LANGFUSE_PUBLIC_KEY") or not os.getenv("LANGFUSE_SECRET_KEY"):
+    if not _env("LANGFUSE_PUBLIC_KEY", "") or not _env("LANGFUSE_SECRET_KEY", ""):
         return False
     flag = os.getenv("LANGFUSE_TRACING_ENABLED", "true").strip().lower()
     return flag not in _FALSY

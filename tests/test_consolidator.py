@@ -168,6 +168,12 @@ class TestExtractVerdict:
         text = "Analysis complete. Overall: NOT BUY"
         assert ConsolidatorAgent._extract_verdict(text) == Verdict.NOT_BUY
 
+    @pytest.mark.parametrize(
+        "prose", ["Wait for a lower price before you buy.", "Risks are high. Investors must not rush to buy shares."]
+    )
+    def test_the_word_buy_in_prose_is_not_a_verdict(self, prose):
+        assert ConsolidatorAgent._extract_verdict(prose) == Verdict.NOT_BUY
+
     def test_case_insensitive(self):
         assert ConsolidatorAgent._extract_verdict("**verdict: not buy**") == Verdict.NOT_BUY
         assert ConsolidatorAgent._extract_verdict("**Verdict: Buy**") == Verdict.BUY

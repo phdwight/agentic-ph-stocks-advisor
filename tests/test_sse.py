@@ -23,6 +23,7 @@ from ph_stocks_advisor.web.progress import (
     STEP_SAVING,
     publish_progress,
 )
+from tests.redis_scripts import run_script
 
 # ---------------------------------------------------------------------------
 # In-memory Redis Pub/Sub fake
@@ -101,15 +102,8 @@ class FakeRedisWithPubSub:
         self._store[key] = str(val)
         return val
 
-    def eval(self, script: str, numkeys: int, *args) -> list:  # noqa: A003
-        """Emulate the atomic reserve Lua script."""
-        key = args[0]
-        limit = int(args[1])
-        current = int(self._store.get(key, 0))
-        if current >= limit:
-            return [0, current]
-        new = self.incr(key)
-        return [1, new]
+    def eval(self, script: str, numkeys: int, *args):  # noqa: A003
+        return run_script(self, script, numkeys, *args)
 
     # Pub/Sub interface
     def publish(self, channel: str, message: str) -> int:
@@ -366,3 +360,68 @@ class TestStatusFailureBranch:
         assert data["state"] == "FAILURE"
         assert "psycopg2" not in data["error"]
         assert "try again" in data["error"].lower()
+
+
+class _LiveRedis:
+    """Pub/Sub double whose worker publishes *events* after the subscriber attached."""
+
+    def __init__(self, events):
+        self._events = events
+
+    def pubsub(self):
+        events = [{"type": "message", "data": json.dumps(e)} for e in self._events]
+        sub = MagicMock()
+        sub.get_message.side_effect = lambda *a, **k: events.pop(0) if events else None
+        return sub
+
+    def get(self, _key):
+        return None
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [{"step": 5, "done": False}, {"step": 5, "done": True, "verdict": "BUY"}],
+        [{"step": 2, "done": False}, {"step": 1, "done": True, "error": "not listed"}],
+    ],
+    ids=["finish-at-the-same-step", "failure-at-an-earlier-step"],
+)
+def test_final_event_is_always_delivered(events):
+    """Out-of-order step filtering must never swallow the terminal event."""
+    from ph_stocks_advisor.web.progress import subscribe_progress
+
+    with patch.object(progress_mod, "_get_redis", return_value=_LiveRedis(events)):
+        received = list(subscribe_progress("t"))
+    assert received[-1]["done"] is True
+
+
+def test_cancel_ends_the_stream_of_everyone_who_joined(client, fake_redis):
+    with (
+        patch.object(progress_mod, "_get_redis", return_value=fake_redis),
+        patch("ph_stocks_advisor.web.app.get_redis", return_value=fake_redis),
+        patch("ph_stocks_advisor.web.tasks.celery_app"),
+    ):
+        fake_redis.set("analysis:task:t-9", "TEL")
+        assert client.post("/cancel/t-9").status_code == 200
+    state = json.loads(fake_redis.get("analysis:state:t-9"))
+    assert state["done"] is True
+    assert "cancelled" in state["error"]
+
+
+def test_cancelling_a_finished_run_changes_nothing(client, fake_redis):
+    """Clicking ✕ just as a shared run ends must not hide its saved report from others."""
+    from ph_stocks_advisor.web.runtime import register_portfolio_chain
+
+    done = json.dumps({"step": 5, "done": True, "report_id": 7})
+    with (
+        patch.object(progress_mod, "_get_redis", return_value=fake_redis),
+        patch("ph_stocks_advisor.web.app.get_redis", return_value=fake_redis),
+        patch("ph_stocks_advisor.web.tasks.celery_app") as celery,
+    ):
+        fake_redis.set("analysis:state:t-9", done)
+        fake_redis.set("portfolio:inflight:u:TEL", "p-1")
+        register_portfolio_chain(fake_redis, "t-9", "u", "TEL", "p-1")
+        assert client.post("/cancel/t-9").get_json()["status"] == "finished"
+    celery.control.revoke.assert_not_called()
+    assert fake_redis.get("analysis:state:t-9") == done
+    assert fake_redis.get("portfolio:inflight:u:TEL") == "p-1"

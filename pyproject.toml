@@ -97,4 +97,3 @@ typeCheckingMode = "basic"
 reportMissingImports = true
 reportMissingTypeStubs = false
 include = ["ph_stocks_advisor/", "ph_stocks_mcp/", "tests/"]
-exclude = ["admin/"]
