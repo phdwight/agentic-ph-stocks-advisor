@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from datetime import UTC
 
 from flask import Flask, Response, jsonify, redirect, render_template, request, session, url_for
 
@@ -18,11 +19,13 @@ from ph_stocks_advisor.export.formatter import (
 )
 from ph_stocks_advisor.infra.repository import ReportStore
 from ph_stocks_advisor.web.auth import get_current_user, is_elevated_user, login_required
+from ph_stocks_advisor.web.rate_limit import next_quota_reset, quota_reset_label
 from ph_stocks_advisor.web.runtime import (
     WebDeps,
     claim_base_inflight,
     clear_base_inflight,
     clear_base_inflight_by_task,
+    clear_portfolio_chain,
     get_base_inflight,
     get_portfolio_inflight,
     inflight_scope_for_analysis,
@@ -46,7 +49,7 @@ def _guest_login_redirect(repo: ReportStore, symbol: str | None, *, has_report: 
         return None
     if has_report and symbol and _is_recent_public_symbol(repo, symbol):
         return None
-    session["next_url"] = request.url
+    session["next_url"] = request.full_path.rstrip("?")
     session["login_prompt"] = (
         f"Please sign in to view {symbol}. Guest access is limited to the "
         f"{_ANON_RECENT_LIMIT} most recently analysed stocks."
@@ -274,7 +277,7 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
         if not bypass_quota:
             allowed, count = deps.reserve_quota(r, user_id, settings.daily_analysis_limit)
             if not allowed:
-                clear_base_inflight(r, inflight_scope)
+                clear_base_inflight(r, inflight_scope, my_task_id)
                 if refresh_stale and record is not None:
                     logger.info(
                         "User %s at daily analysis limit (%d/%d); serving stale report for %s.",
@@ -297,18 +300,19 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
                     count,
                     settings.daily_analysis_limit,
                 )
-                next_reset = deps.next_cutoff()
                 return jsonify(
                     {
                         "error": (
                             f"Daily analysis limit reached ({settings.daily_analysis_limit} per day). "
-                            f"Your quota resets {deps.cutoff_label()}."
+                            f"Your quota resets {quota_reset_label()}."
                         ),
-                        "reset_at": next_reset.isoformat(),
+                        "reset_at": next_quota_reset().astimezone(UTC).isoformat(),
                     }
                 ), 429
 
         task_kwargs: dict[str, object] = {"user_id": user_id}
+        if bypass_quota:
+            task_kwargs["quota_reserved"] = False
         if active_byok_provider is not None and owner_id:
             task_kwargs["key_owner"] = owner_id
             task_kwargs["expected_provider"] = active_byok_provider
@@ -316,7 +320,7 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
         try:
             analyse_stock.apply_async(args=[symbol], kwargs=task_kwargs, task_id=my_task_id)
         except Exception:
-            clear_base_inflight(r, inflight_scope)
+            clear_base_inflight(r, inflight_scope, my_task_id)
             if not bypass_quota:
                 deps.release_quota(r, user_id)
             raise
@@ -452,10 +456,23 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
     @login_required
     def cancel(task_id: str):
         """Revoke (cancel) a running Celery task and clear inflight lock."""
-        from ph_stocks_advisor.web.tasks import celery_app
+        from ph_stocks_advisor.web.progress import STEP_QUEUED, is_finished, publish_progress
+        from ph_stocks_advisor.web.tasks import celery_app, store_portfolio_never_ran
+
+        if is_finished(task_id):
+            # Too late to cancel: keep the saved result visible to everyone who
+            # joined, and leave a portfolio run that has started since alone.
+            return jsonify({"status": "finished", "task_id": task_id})
 
         celery_app.control.revoke(task_id, terminate=True, signal="SIGTERM")
-        clear_base_inflight_by_task(deps.get_redis(), task_id)
+        r = deps.get_redis()
+        clear_base_inflight_by_task(r, task_id)
+        waiting = clear_portfolio_chain(r, task_id)
+        if waiting is not None:
+            store_portfolio_never_ran(*waiting, "The base analysis was cancelled.")
+        # A terminated worker can't report its own end, so tell everyone who
+        # joined this run instead of leaving their stream open until timeout.
+        publish_progress(task_id, STEP_QUEUED, done=True, error="Analysis was cancelled.")
         return jsonify({"status": "cancelled", "task_id": task_id})
 
     @app.route("/report/<symbol>")
@@ -549,6 +566,7 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
             portfolio_before_cutoff=portfolio_before_cutoff,
             portfolio_inflight_task_id=portfolio_inflight_task_id,
             next_cutoff_label=deps.cutoff_label(),
+            quota_reset_label=quota_reset_label(),
             market_open_stale=market_open_stale,
             quota_exhausted_stale=quota_exhausted_stale,
             verdict_score=verdict_score,

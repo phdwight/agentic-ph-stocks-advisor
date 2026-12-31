@@ -9,15 +9,15 @@
           <mxGeometry x="600" y="10" width="800" height="40" as="geometry" />
         </mxCell>
 
-        <mxCell id="state_box" value="&lt;b&gt;GraphState (TypedDict, total=False)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;symbol: Required[str]  &lt;i&gt;# input&lt;/i&gt;&lt;br&gt;error: str | None  &lt;i&gt;# set by validate&lt;/i&gt;&lt;br&gt;price_analysis: PriceAnalysis | None&lt;br&gt;dividend_analysis: DividendAnalysis | None&lt;br&gt;movement_analysis: MovementAnalysis | None&lt;br&gt;valuation_analysis: ValuationAnalysis | None&lt;br&gt;controversy_analysis: ControversyAnalysis | None&lt;br&gt;sentiment_analysis: SentimentAnalysis | None&lt;br&gt;final_report: FinalReport | None  &lt;i&gt;# set by consolidator&lt;/i&gt;&lt;/font&gt;" style="shape=note;whiteSpace=wrap;html=1;fillColor=#ffffcc;strokeColor=#cccc00;fontSize=11;align=left;spacingLeft=8;size=14;" vertex="1" parent="1">
+        <mxCell id="state_box" value="&lt;b&gt;GraphState (TypedDict, total=False)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;symbol: Required[str]  &lt;i&gt;# input&lt;/i&gt;&lt;br&gt;error: str | None  &lt;i&gt;# first error wins (_keep_first_error)&lt;/i&gt;&lt;br&gt;data_gaps: list[str]  &lt;i&gt;# appended by specialists&lt;/i&gt;&lt;br&gt;price_analysis: PriceAnalysis | None&lt;br&gt;dividend_analysis: DividendAnalysis | None&lt;br&gt;movement_analysis: MovementAnalysis | None&lt;br&gt;valuation_analysis: ValuationAnalysis | None&lt;br&gt;controversy_analysis: ControversyAnalysis | None&lt;br&gt;sentiment_analysis: SentimentAnalysis | None&lt;br&gt;final_report: FinalReport | None  &lt;i&gt;# set by consolidator&lt;/i&gt;&lt;/font&gt;" style="shape=note;whiteSpace=wrap;html=1;fillColor=#ffffcc;strokeColor=#cccc00;fontSize=11;align=left;spacingLeft=8;size=14;" vertex="1" parent="1">
           <mxGeometry x="40" y="80" width="340" height="190" as="geometry" />
         </mxCell>
 
-        <mxCell id="llm_note" value="&lt;b&gt;LLM Assignment&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;Specialists  → mini_llm  (lighter / cheaper)&lt;br&gt;Consolidator → llm  (primary / heavier)&lt;br&gt;Both injected into build_graph().&lt;/font&gt;" style="shape=note;whiteSpace=wrap;html=1;fillColor=#ffffcc;strokeColor=#cccc00;fontSize=11;align=left;spacingLeft=8;size=14;" vertex="1" parent="1">
+        <mxCell id="llm_note" value="&lt;b&gt;LLM Assignment&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;Specialists  → mini_llm  (lighter / cheaper)&lt;br&gt;Consolidator → llm  (primary / heavier)&lt;br&gt;Resolved in _build_graph_impl(): AGENT_LLM_SPECS, or the llm / mini_llm overrides.&lt;/font&gt;" style="shape=note;whiteSpace=wrap;html=1;fillColor=#ffffcc;strokeColor=#cccc00;fontSize=11;align=left;spacingLeft=8;size=14;" vertex="1" parent="1">
           <mxGeometry x="1640" y="80" width="320" height="80" as="geometry" />
         </mxCell>
 
-        <mxCell id="fault_note" value="&lt;b&gt;Fault Tolerance &amp;amp; Progress&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;• A failing specialist returns {} so other agents continue.&lt;br&gt;• Consolidator handles missing analyses gracefully.&lt;br&gt;• Each node calls publish_progress(task_id, step) → Redis Pub/Sub → SSE.&lt;/font&gt;" style="shape=note;whiteSpace=wrap;html=1;fillColor=#ffffcc;strokeColor=#cccc00;fontSize=11;align=left;spacingLeft=8;size=14;" vertex="1" parent="1">
+        <mxCell id="fault_note" value="&lt;b&gt;Fault Tolerance &amp;amp; Progress&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;• A failing specialist writes a DATA UNAVAILABLE fallback and a data_gaps entry.&lt;br&gt;• Gaps are excluded from the score; if every dimension fails, the run errors.&lt;br&gt;• Each node calls publish_progress(task_id, step) → Redis Pub/Sub → SSE.&lt;/font&gt;" style="shape=note;whiteSpace=wrap;html=1;fillColor=#ffffcc;strokeColor=#cccc00;fontSize=11;align=left;spacingLeft=8;size=14;" vertex="1" parent="1">
           <mxGeometry x="1640" y="180" width="320" height="100" as="geometry" />
         </mxCell>
 
@@ -126,12 +126,16 @@
           </mxGeometry>
         </mxCell>
 
-        <mxCell id="mcp_cluster" value="&lt;b&gt;PH Stocks Advisor MCP Server&lt;/b&gt;  &lt;font style=&quot;font-size:10px;&quot;&gt;(FastMCP — ph_stocks_mcp.server)&lt;br&gt;Called via ph_stocks_advisor.data.tools when MCP_SERVER_URL is set; otherwise in-process.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff4e6;strokeColor=#ff9933;fontSize=12;fontStyle=1;arcSize=10;verticalAlign=top;spacingTop=6;" vertex="1" parent="1">
+        <mxCell id="mcp_cluster" value="&lt;b&gt;PH Stocks Advisor MCP Server&lt;/b&gt;  &lt;font style=&quot;font-size:10px;&quot;&gt;(MCPServer — ph_stocks_mcp.server)&lt;br&gt;Called via ph_stocks_advisor.data.tools. MCP_SERVER_URL is required; there is no in-process fallback.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff4e6;strokeColor=#ff9933;fontSize=12;fontStyle=1;arcSize=10;verticalAlign=top;spacingTop=6;" vertex="1" parent="1">
           <mxGeometry x="40" y="600" width="1470" height="170" as="geometry" />
         </mxCell>
 
         <mxCell id="mcp_validate" value="&lt;b&gt;validate_symbol&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:9px;&quot;&gt;→ canonical PSE code&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe0b3;strokeColor=#ff9933;fontSize=11;arcSize=15;" vertex="1" parent="1">
           <mxGeometry x="60" y="650" width="170" height="55" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mcp_bsp" value="&lt;b&gt;get_bsp_rates&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:9px;&quot;&gt;→ BSPKeyRates (not used by an agent)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe0b3;strokeColor=#ff9933;fontSize=11;arcSize=15;" vertex="1" parent="1">
+          <mxGeometry x="60" y="712" width="200" height="50" as="geometry" />
         </mxCell>
 
         <mxCell id="mcp_price" value="&lt;b&gt;get_stock_price&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:9px;&quot;&gt;→ StockPrice&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe0b3;strokeColor=#ff9933;fontSize=11;arcSize=15;" vertex="1" parent="1">
@@ -180,7 +184,7 @@
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
 
-        <mxCell id="consolidator" value="&lt;b&gt;consolidator&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;publish STEP_CONSOLIDATING&lt;br&gt;🧠 primary llm&lt;br&gt;Synthesises all 6 analyses into a&lt;br&gt;FinalReport (BUY / NOT BUY)&lt;/font&gt;&lt;br&gt;&lt;font color=&quot;#0066cc&quot; style=&quot;font-size:9px;&quot;&gt;writes: final_report&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;arcSize=15;" vertex="1" parent="1">
+        <mxCell id="consolidator" value="&lt;b&gt;consolidator&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;publish STEP_CONSOLIDATING&lt;br&gt;🧠 primary llm&lt;br&gt;Synthesises all 6 analyses into a&lt;br&gt;FinalReport: weighted 0–100 score;&lt;br&gt;BUY / NOT BUY derived from it&lt;/font&gt;&lt;br&gt;&lt;font color=&quot;#0066cc&quot; style=&quot;font-size:9px;&quot;&gt;writes: final_report&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;arcSize=15;" vertex="1" parent="1">
           <mxGeometry x="660" y="950" width="240" height="120" as="geometry" />
         </mxCell>
 
@@ -243,7 +247,7 @@
         <mxCell id="portfolio_agent" value="&lt;b&gt;PortfolioAgent&lt;/b&gt;  &lt;font style=&quot;font-size:9px;&quot;&gt;(post-graph, elevated users)&lt;/font&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot;&gt;🧠 primary llm&lt;br&gt;Personalised hold/accumulate/trim note from&lt;br&gt;final_report + user position + sentiment context&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5d6e8;strokeColor=#a64d79;fontSize=12;arcSize=15;" vertex="1" parent="1">
           <mxGeometry x="970" y="1100" width="320" height="90" as="geometry" />
         </mxCell>
-        <mxCell id="e_end_portfolio" value="&lt;font style=&quot;font-size:9px;&quot;&gt;final_report.report_text +&lt;br&gt;sentiment_analysis.analysis&lt;/font&gt;" style="endArrow=open;dashed=1;strokeColor=#a64d79;strokeWidth=1.5;edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="end_success" target="portfolio_agent">
+        <mxCell id="e_end_portfolio" value="&lt;font style=&quot;font-size:9px;&quot;&gt;final_report.summary +&lt;br&gt;final_report.sentiment_section&lt;/font&gt;" style="endArrow=open;dashed=1;strokeColor=#a64d79;strokeWidth=1.5;edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="end_success" target="portfolio_agent">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
 
@@ -280,7 +284,7 @@
         <mxCell id="leg5" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe0b3;strokeColor=#ff9933;arcSize=15;" vertex="1" parent="1">
           <mxGeometry x="60" y="1085" width="30" height="20" as="geometry" />
         </mxCell>
-        <mxCell id="leg5_t" value="MCP tool (FastMCP — ph_stocks_mcp.server)" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;" vertex="1" parent="1">
+        <mxCell id="leg5_t" value="MCP tool (MCPServer — ph_stocks_mcp.server)" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;" vertex="1" parent="1">
           <mxGeometry x="100" y="1085" width="290" height="20" as="geometry" />
         </mxCell>
         <mxCell id="leg6" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5d6e8;strokeColor=#a64d79;arcSize=15;" vertex="1" parent="1">

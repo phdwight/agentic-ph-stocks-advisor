@@ -125,6 +125,15 @@ def publish_progress(
 # ---------------------------------------------------------------------------
 
 
+def is_finished(task_id: str) -> bool:
+    """Whether *task_id* has already published its final event."""
+    try:
+        stored = _get_redis().get(_state_key(task_id))
+        return bool(stored and json.loads(stored).get("done"))  # type: ignore[arg-type]
+    except ValueError, redis_lib.RedisError:
+        return False
+
+
 def subscribe_progress(
     task_id: str,
     *,
@@ -148,11 +157,14 @@ def subscribe_progress(
 
     r = _get_redis()
 
+    last_step_seen = -1
+
     # ── 1. Check stored state (catches events published before we connect) ──
     stored = r.get(_state_key(task_id))
     if stored:
         try:
             event = json.loads(stored)  # type: ignore[arg-type]
+            last_step_seen = event.get("step", -1)
             yield event
             if event.get("done"):
                 return
@@ -162,7 +174,6 @@ def subscribe_progress(
     # ── 2. Subscribe and poll with timeout ──────────────────────────────────
     pubsub = r.pubsub()
     pubsub.subscribe(_channel(task_id))
-    last_step_seen = -1
     deadline = time.monotonic() + _MAX_WAIT
 
     try:
@@ -181,12 +192,16 @@ def subscribe_progress(
                 except json.JSONDecodeError, TypeError:
                     continue
 
+                if event.get("done"):
+                    # Terminal events always reach the client: they often repeat
+                    # the current step (saving → saved) or carry a lower one
+                    # (validation error), so the step filter must not drop them.
+                    yield event
+                    return
+
                 if event.get("step", -1) > last_step_seen:
                     last_step_seen = event["step"]
                     yield event
-
-                if event.get("done"):
-                    return
                 continue
 
             # No Pub/Sub message within the poll interval — check the
@@ -198,12 +213,16 @@ def subscribe_progress(
                 except json.JSONDecodeError, TypeError:
                     continue
 
+                if event.get("done"):
+                    # Terminal events always reach the client: they often repeat
+                    # the current step (saving → saved) or carry a lower one
+                    # (validation error), so the step filter must not drop them.
+                    yield event
+                    return
+
                 if event.get("step", -1) > last_step_seen:
                     last_step_seen = event["step"]
                     yield event
-
-                if event.get("done"):
-                    return
 
         # Deadline exceeded — emit a synthetic timeout event.
         yield {

@@ -31,6 +31,7 @@ import ph_stocks_advisor.web.rate_limit as rlmod
 import ph_stocks_advisor.web.tasks as tasksmod
 from ph_stocks_advisor.infra.repository import ReportRecord, UserType
 from ph_stocks_advisor.web.app import create_app
+from tests.redis_scripts import run_script
 
 
 class FakeRedis:
@@ -71,14 +72,8 @@ class FakeRedis:
     def ping(self) -> bool:
         return True
 
-    def eval(self, script: str, numkeys: int, *args) -> list:  # noqa: A003
-        key = args[0]
-        limit = int(args[1])
-        current = int(self._store.get(key, 0))
-        if current >= limit:
-            return [0, current]
-        new = self.incr(key)
-        return [1, new]
+    def eval(self, script: str, numkeys: int, *args):  # noqa: A003
+        return run_script(self, script, numkeys, *args)
 
 
 @pytest.fixture

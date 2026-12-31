@@ -17,6 +17,7 @@ import pytest
 # Import the modules eagerly so ``patch.object`` can find attributes.
 import ph_stocks_advisor.web.app as _app_mod  # noqa: E402
 import ph_stocks_advisor.web.tasks as _tasks_mod  # noqa: E402
+from tests.redis_scripts import run_script
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -59,15 +60,8 @@ class FakeRedis:
         self._store[key] = str(val)
         return val
 
-    def eval(self, script: str, numkeys: int, *args) -> list:  # noqa: A003
-        """Emulate the atomic reserve Lua script."""
-        key = args[0]
-        limit = int(args[1])
-        current = int(self._store.get(key, 0))
-        if current >= limit:
-            return [0, current]
-        new = self.incr(key)
-        return [1, new]
+    def eval(self, script: str, numkeys: int, *args):  # noqa: A003
+        return run_script(self, script, numkeys, *args)
 
 
 @pytest.fixture
@@ -221,6 +215,23 @@ class TestAnalyseDedup:
         assert resp.status_code == 200
         assert fake_redis.get("analysis:inflight:TEL") is None
         assert fake_redis.get("analysis:task:task-abc-123") is None
+
+    def test_cancel_releases_the_waiting_portfolio_run(self, client, fake_redis):
+        """Cancelling a base run stops its linked portfolio task from ever starting."""
+        from ph_stocks_advisor.web import runtime
+
+        runtime.claim_portfolio_inflight(fake_redis, "a@x", "TEL", "pf-1")
+        runtime.register_portfolio_chain(fake_redis, "base-1", "a@x", "TEL", "pf-1")
+        with patch.object(_tasks_mod, "celery_app"):
+            client.post("/cancel/base-1")
+        assert runtime.get_portfolio_inflight(fake_redis, "a@x", "TEL") is None
+
+    def test_slow_task_does_not_release_its_successors_lock(self, fake_redis):
+        from ph_stocks_advisor.web import runtime
+
+        fake_redis.set("analysis:inflight:TEL", "newer-task")
+        runtime.clear_base_inflight(fake_redis, "TEL", "expired-task")
+        assert fake_redis.get("analysis:inflight:TEL") == "newer-task"
 
 
 # ---------------------------------------------------------------------------

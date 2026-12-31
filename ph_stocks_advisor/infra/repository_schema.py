@@ -137,8 +137,12 @@ def initialize_sqlite_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE reports ADD COLUMN movement_monthly_prices TEXT NOT NULL DEFAULT '[]'")
     if "warnings" not in cols:
         conn.execute("ALTER TABLE reports ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'")
+    if "sentiment_section" not in cols:
+        conn.execute("ALTER TABLE reports ADD COLUMN sentiment_section TEXT NOT NULL DEFAULT ''")
 
     ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+    if "user_type" not in ucols:
+        conn.execute("ALTER TABLE users ADD COLUMN user_type INTEGER NOT NULL DEFAULT 0")
     if "disclaimer_version" not in ucols:
         conn.execute("ALTER TABLE users ADD COLUMN disclaimer_version TEXT")
     if "disclaimer_accepted_at" not in ucols:

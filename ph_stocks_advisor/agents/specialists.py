@@ -21,6 +21,7 @@ import logging
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
+from ph_stocks_advisor.agents.messages import message_text
 from ph_stocks_advisor.agents.prompts import (
     CONTROVERSY_ANALYSIS_PROMPT,
     DIVIDEND_ANALYSIS_PROMPT,
@@ -33,6 +34,7 @@ from ph_stocks_advisor.data.models import (
     ControversyAnalysis,
     DividendAnalysis,
     DividendInfo,
+    FairValueEstimate,
     MovementAnalysis,
     PriceAnalysis,
     PriceMovement,
@@ -103,6 +105,11 @@ def _is_empty_dividend_info(data: DividendInfo) -> bool:
     )
 
 
+def _is_empty_fair_value(data: FairValueEstimate) -> bool:
+    """A `FairValueEstimate` is empty when neither a price nor any multiple is known."""
+    return not (data.current_price or data.pe_ratio or data.pb_ratio or data.estimated_fair_value)
+
+
 def _is_empty_price_movement(data: PriceMovement) -> bool:
     """A `PriceMovement` is empty when no historical price data is present."""
     return (
@@ -120,9 +127,15 @@ def _is_empty_price_movement(data: PriceMovement) -> bool:
 
 
 def _invoke_llm(llm: BaseChatModel, prompt: str) -> str:
-    """Invoke the LLM with a single human message and return its text."""
-    response = llm.invoke([HumanMessage(content=prompt)])
-    return str(response.content)
+    """Invoke the LLM with a single human message and return its text.
+
+    Raises when the reply holds no text (e.g. it hit the token limit while
+    still thinking), so the caller reports the gap instead of a blank section.
+    """
+    text = message_text(llm.invoke([HumanMessage(content=prompt)]))
+    if not text.strip():
+        raise RuntimeError("The model returned an empty reply.")
+    return text
 
 
 class SpecialistAgent:
@@ -232,6 +245,9 @@ class ValuationAgent(SpecialistAgent):
 
     def _fetch(self, symbol: str):
         return fetch_fair_value(symbol)
+
+    def _is_empty(self, data) -> bool:
+        return _is_empty_fair_value(data)
 
 
 class ControversyAgent(SpecialistAgent):

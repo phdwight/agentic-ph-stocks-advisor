@@ -940,3 +940,86 @@ class TestElevatedAuthorizationAndEndpoints:
             holding = test_client.get("/api/holdings/bdo.ps")
             assert holding.status_code == 200
             fake_repo.get_holding.assert_called_once_with("dev@localhost", "BDO")
+
+
+class TestCallbackHardening:
+    """Forged, replayed and failing OAuth callbacks."""
+
+    @patch("ph_stocks_advisor.web.auth.http_requests.post")
+    def test_google_callback_without_any_state_is_rejected(self, mock_post, google_client):
+        """Login CSRF: a session that never started sign-in has no state to match."""
+        resp = google_client.get("/auth/google/callback?code=ATTACKER")
+        assert resp.status_code == 302
+        assert "/auth/login" in resp.location
+        mock_post.assert_not_called()
+
+    @patch("ph_stocks_advisor.web.auth._build_msal_app")
+    def test_microsoft_callback_without_any_state_is_rejected(self, mock_msal, client):
+        resp = client.get("/auth/callback?code=ATTACKER")
+        assert "/auth/login" in resp.location
+        mock_msal.assert_not_called()
+
+    @patch("ph_stocks_advisor.web.auth.http_requests.post")
+    def test_state_is_single_use(self, mock_post, google_client):
+        mock_post.return_value = MagicMock(status_code=400, text="bad")
+        with google_client.session_transaction() as sess:
+            sess["google_state"] = "s1"
+        google_client.get("/auth/google/callback?code=A&state=s1")
+        assert google_client.get("/auth/google/callback?code=A&state=s1").status_code == 302
+        mock_post.assert_called_once()
+
+    @patch("ph_stocks_advisor.web.auth.http_requests.post")
+    def test_unreachable_google_shows_the_login_page_with_its_options(self, mock_post, google_client):
+        import requests
+
+        mock_post.side_effect = requests.ConnectionError("down")
+        with google_client.session_transaction() as sess:
+            sess["google_state"] = "s1"
+        resp = google_client.get("/auth/google/callback?code=A&state=s1")
+        assert resp.status_code == 200
+        assert "Could not reach Google" in resp.text
+        assert "/auth/google/signin" in resp.text
+
+    def test_cancelled_microsoft_sign_in_still_offers_sign_in(self, client):
+        with client.session_transaction() as sess:
+            sess["auth_state"] = "s1"
+        resp = client.get("/auth/callback?state=s1&error=access_denied&error_description=Cancelled")
+        assert "Cancelled" in resp.text
+        assert "/auth/signin" in resp.text
+
+    @pytest.mark.parametrize("url", ["//evil.com", "///evil.com", "/\\\\evil.com", "https://evil.com", "/a\nb", "evil"])
+    def test_redirect_target_never_leaves_the_site(self, app, url):
+        from ph_stocks_advisor.web.auth import _safe_redirect_url
+
+        with app.test_request_context():
+            assert _safe_redirect_url(url) == "/"
+            assert _safe_redirect_url("/report/TEL?x=1") == "/report/TEL?x=1"
+
+    @patch("ph_stocks_advisor.web.app.get_repository")
+    def test_guest_returns_to_the_requested_report_after_signing_in(self, mock_repo, client):
+        from ph_stocks_advisor.web.auth import _safe_redirect_url
+
+        mock_repo.return_value.get_latest_by_symbol.return_value = None
+        mock_repo.return_value.list_recent_symbols.return_value = []
+        client.get("/report/OLDX?from=mail")
+        with client.session_transaction() as sess:
+            next_url = sess["next_url"]
+        with client.application.test_request_context():
+            assert _safe_redirect_url(next_url) == "/report/OLDX?from=mail"
+
+    @pytest.mark.parametrize(
+        "secret", ["change-me-to-a-random-secret", "ph-stocks-advisor-change-me-in-production", ""]
+    )
+    def test_published_secret_keys_are_refused_when_auth_is_on(self, _google_env, monkeypatch, secret):
+        from ph_stocks_advisor.infra.config import get_settings
+
+        monkeypatch.setenv("FLASK_SECRET_KEY", secret)
+        get_settings.cache_clear()
+        try:
+            settings = get_settings()
+            settings.google_client_id = "configured"
+            settings.flask_secret_key = secret
+            with pytest.raises(RuntimeError, match="FLASK_SECRET_KEY"):
+                create_app()
+        finally:
+            get_settings.cache_clear()

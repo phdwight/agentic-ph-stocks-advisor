@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
+import math
 import uuid
-from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, request
 
@@ -12,15 +12,21 @@ from ph_stocks_advisor.data.models import normalize_symbol
 from ph_stocks_advisor.infra.repository import HoldingRecord, HoldingStore, PortfolioStore
 from ph_stocks_advisor.web.auth import elevated_required, get_current_user, login_required
 from ph_stocks_advisor.web.runtime import (
-    CUTOFF_HOUR_PHT,
-    PHT,
     WebDeps,
+    claim_base_inflight,
+    claim_portfolio_inflight,
+    clear_base_inflight,
+    clear_portfolio_inflight,
+    get_portfolio_inflight,
     inflight_scope_for_analysis,
-    set_chained_base_inflight,
-    set_portfolio_inflight,
+    register_base_inflight_task,
+    register_portfolio_chain,
 )
 
 logger = logging.getLogger(__name__)
+
+# Width of the ``holdings.symbol`` column on Postgres.
+_MAX_SYMBOL_LEN = 20
 
 
 def create_portfolio_blueprint(deps: WebDeps) -> Blueprint:
@@ -59,13 +65,20 @@ def create_portfolio_blueprint(deps: WebDeps) -> Blueprint:
         assert user is not None
 
         clean_symbol = normalize_symbol(symbol)
-        data = request.get_json(silent=True) or {}
+        if not clean_symbol or len(clean_symbol) > _MAX_SYMBOL_LEN:
+            return jsonify({"error": "Invalid symbol"}), 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "Invalid shares or avg_cost"}), 400
         try:
             shares = float(data.get("shares", 0))
             avg_cost = float(data.get("avg_cost", 0))
-        except TypeError, ValueError:
+        except TypeError, ValueError, OverflowError:
             return jsonify({"error": "Invalid shares or avg_cost"}), 400
 
+        # JSON ``NaN`` / ``Infinity`` parse as floats and slip past ``<= 0``.
+        if not (math.isfinite(shares) and math.isfinite(avg_cost)):
+            return jsonify({"error": "Invalid shares or avg_cost"}), 400
         if shares <= 0 or avg_cost <= 0:
             return jsonify({"error": "Shares and avg_cost must be positive"}), 400
 
@@ -115,16 +128,10 @@ def create_portfolio_blueprint(deps: WebDeps) -> Blueprint:
 
         # Only allow after 3:00 PM PHT.
         if not deps.is_past_cutoff():
-            cutoff_pht = datetime.now(tz=PHT).replace(
-                hour=CUTOFF_HOUR_PHT,
-                minute=0,
-                second=0,
-                microsecond=0,
-            )
             return jsonify(
                 {
                     "error": f"Portfolio analysis is available {deps.cutoff_label()} (after market close).",
-                    "available_at": cutoff_pht.astimezone(UTC).isoformat(),
+                    "available_at": deps.next_cutoff().isoformat(),
                     "symbol": clean_symbol,
                 }
             ), 425  # 425 Too Early
@@ -173,50 +180,81 @@ def create_portfolio_blueprint(deps: WebDeps) -> Blueprint:
                 503,
             )
 
-        if needs_base:
-            portfolio_task_id = str(uuid.uuid4())
-            base_task = analyse_stock.s(clean_symbol, user_id=user["email"], **byok_kwargs)
-            portfolio_task = portfolio_analyse_stock.s(
-                user_id=user["email"],
-                shares=holding.shares,
-                avg_cost=holding.avg_cost,
-                **byok_kwargs,
-            ).set(task_id=portfolio_task_id)
-            err_cb = clear_portfolio_inflight_on_error.s(user_id=user["email"], symbol=clean_symbol)
-            result = base_task.apply_async(link=[portfolio_task], link_error=[err_cb])
+        # Claim both locks before dispatching anything, so a double click or a
+        # run started by someone else can never produce a duplicate.
+        r = deps.get_redis()
+        portfolio_task_id = str(uuid.uuid4())
+        if not claim_portfolio_inflight(r, user["email"], clean_symbol, portfolio_task_id):
+            running = get_portfolio_inflight(r, user["email"], clean_symbol)
+            if running:
+                return jsonify({"status": "inflight", "task_id": running, "symbol": clean_symbol})
+            return jsonify({"error": "Your previous analysis is just finishing. Please try again."}), 409
 
-            r = deps.get_redis()
-            base_lock_scope = inflight_scope_for_analysis(
-                clean_symbol,
-                key_owner=owner_id if active_provider is not None else None,
-                expected_provider=active_provider,
-            )
-            set_chained_base_inflight(r, base_lock_scope, result.id)
-            set_portfolio_inflight(r, user["email"], clean_symbol, portfolio_task_id)
-
+        base_task_id = str(uuid.uuid4()) if needs_base else None
+        base_lock_scope = inflight_scope_for_analysis(
+            clean_symbol,
+            key_owner=owner_id if active_provider is not None else None,
+            expected_provider=active_provider,
+        )
+        if base_task_id is not None and not claim_base_inflight(r, base_lock_scope, base_task_id):
+            clear_portfolio_inflight(r, user["email"], clean_symbol, portfolio_task_id)
             return jsonify(
                 {
-                    "status": "started",
-                    "task_id": result.id,
-                    "portfolio_task_id": portfolio_task_id,
+                    "error": (
+                        f"A new {clean_symbol} report is already being prepared. "
+                        "Run your portfolio analysis once it is ready."
+                    ),
                     "symbol": clean_symbol,
-                    "chained": True,
                 }
+            ), 409
+
+        try:
+            if base_task_id is not None:
+                portfolio_task = portfolio_analyse_stock.s(
+                    user_id=user["email"],
+                    shares=holding.shares,
+                    avg_cost=holding.avg_cost,
+                    **byok_kwargs,
+                ).set(task_id=portfolio_task_id)
+                err_cb = clear_portfolio_inflight_on_error.s(
+                    user_id=user["email"], symbol=clean_symbol, task_id=portfolio_task_id
+                )
+                register_base_inflight_task(r, base_lock_scope, base_task_id)
+                register_portfolio_chain(r, base_task_id, user["email"], clean_symbol, portfolio_task_id)
+                # No daily quota slot is reserved here, so a failure must not refund one.
+                analyse_stock.s(clean_symbol, user_id=user["email"], quota_reserved=False, **byok_kwargs).apply_async(
+                    task_id=base_task_id, link=[portfolio_task], link_error=[err_cb]
+                )
+                return jsonify(
+                    {
+                        "status": "started",
+                        "task_id": base_task_id,
+                        "portfolio_task_id": portfolio_task_id,
+                        "symbol": clean_symbol,
+                        "chained": True,
+                    }
+                )
+
+            assert record is not None  # guaranteed: needs_base was False
+            portfolio_analyse_stock.apply_async(
+                args=({},),  # empty preceding-result placeholder
+                kwargs={
+                    "symbol": clean_symbol,
+                    "user_id": user["email"],
+                    "shares": holding.shares,
+                    "avg_cost": holding.avg_cost,
+                    "base_report_id": record.id,
+                    **byok_kwargs,
+                },
+                task_id=portfolio_task_id,
             )
-
-        assert record is not None  # guaranteed: needs_base was False
-        task = portfolio_analyse_stock.delay(
-            {},  # empty preceding-result placeholder
-            symbol=clean_symbol,
-            user_id=user["email"],
-            shares=holding.shares,
-            avg_cost=holding.avg_cost,
-            base_report_id=record.id,
-            **byok_kwargs,
-        )
-
-        set_portfolio_inflight(deps.get_redis(), user["email"], clean_symbol, task.id)
-        return jsonify({"status": "started", "task_id": task.id, "symbol": clean_symbol})
+        except Exception:
+            logger.exception("Could not dispatch portfolio analysis for %s", clean_symbol)
+            clear_portfolio_inflight(r, user["email"], clean_symbol, portfolio_task_id)
+            if base_task_id is not None:
+                clear_base_inflight(r, base_lock_scope, base_task_id)
+            return jsonify({"error": "Could not start the analysis right now. Please try again."}), 503
+        return jsonify({"status": "started", "task_id": portfolio_task_id, "symbol": clean_symbol})
 
     @bp.route("/api/portfolio-report/<symbol>")
     @login_required

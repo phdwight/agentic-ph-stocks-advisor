@@ -133,12 +133,20 @@ function enhancePercentages(section) {
     // surrounding-text window to miss nearby directional words.
     const plainText = el.textContent.toLowerCase();
 
-    // Match patterns like "+15.2%", "-7.8%", "15.2%" with context
+    // Match patterns like "+15.2%", "-7.8%", "1,234.5%" with context. Ranges
+    // ("5-7%", "5% – 7%", "5 to 7%") are magnitudes, not changes — skip them.
+    // A dash is a range dash when it touches the number before it or has a
+    // space on both sides; in "₱12.50 -3.2%" it is a minus sign.
+    // (No lookbehind: older Safari would refuse to parse the whole file.)
     const enhanced = html.replace(
-      /([+-]?\d+\.?\d*)\s*%/g,
-      (match, num) => {
-        const value = parseFloat(num);
-        if (isNaN(value)) return match;
+      /(^|[^\d.,])((?:[+\-−–]?\d[\d,]*(?:\.\d+)?(?:\s*%)?(?:\s*(?:—|to)\s*|[-−–]\s*|\s+[-−–]\s+))?)([+\-−–]?\d[\d,]*(?:\.\d+)?)\s*%/g,
+      (whole, before, range, signed) => {
+        if (range) return whole;
+        const match = whole.slice(before.length);
+        // "mid–5%": a dash glued to a word is a hyphen, not a minus sign.
+        const num = /[a-z]/i.test(before) ? signed.replace(/^[-−–]/, "") : signed.replace(/^[−–]/, "-");
+        const value = parseFloat(num.replace(/,/g, ""));
+        if (isNaN(value)) return whole;
 
         // Find this percentage in the plain text and grab context around it.
         const pctLiteral = match.toLowerCase();
@@ -181,7 +189,7 @@ function enhancePercentages(section) {
           : "pct-badge-neutral";
         const arrow = sentiment === true ? "↑" : sentiment === false ? "↓" : "";
 
-        return `<span class="pct-badge ${cls}">${arrow}${match}</span>`;
+        return `${before}<span class="pct-badge ${cls}">${arrow}${match}</span>`;
       }
     );
 

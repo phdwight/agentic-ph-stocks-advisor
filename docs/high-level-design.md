@@ -4,7 +4,7 @@
 |---|---|
 | **System** | PH Stocks Advisor — agentic AI advisor for PSE-listed stocks |
 | **Document** | High-Level Design |
-| **Status** | Current as of 2026-11-07 |
+| **Status** | Tracks the current code; see the git history for when it last changed |
 | **Repository** | `agentic-ph-stocks-advisor` |
 | **Production** | https://phstockadvisor.sakayandgo.com (Docker Compose behind a Cloudflare tunnel) |
 
@@ -55,9 +55,9 @@ trading day.
 
 ```
    Users (browser, mobile web)                Admins
-          │  HTTPS                              │ HTTPS (LAN/tunnel)
+          │  HTTPS                              │ HTTP (LAN only)
           ▼                                     ▼
-   Cloudflare tunnel ──► web (Flask + gunicorn/gevent) ──► adminer (Adminer)
+   Cloudflare tunnel ──► web (Flask + gunicorn/gevent)   adminer ──► db
                               │        ▲    │
              enqueue (Celery) │        │SSE │ SQL
                               ▼        │    ▼
@@ -65,20 +65,24 @@ trading day.
                         (broker,        │
                          locks,         │ MCP over streamable HTTP
                          pub/sub)       ▼
-                                   mcp (FastMCP server)
+                                   mcp (MCPServer)
                                         │
               ┌─────────────┬───────────┼──────────────┬─────────────┐
               ▼             ▼           ▼              ▼             ▼
-          DragonFi      PSE EDGE    TradingView     Tavily       (LLM APIs:
-          (primary     (registry,   (multi-period   (web         OpenAI +
-           market       OHLCV,       performance)    search)      Anthropic)
+          DragonFi      PSE EDGE    TradingView       BSP         Tavily
+          (primary     (registry,   (multi-period   (key rates,  (web
+           market       OHLCV,       performance)    USD/PHP)     search)
            data)        financials,
                         fallbacks)
 ```
 
-Seven Compose services: `db`, `redis`, `mcp`, `web`, `worker`, `admin`, `advisor`
-(one-shot CLI). Production runs the same topology from pre-built GHCR images
-(`docker-compose.prod.yml`) behind `cloudflared`; the tunnel is the only ingress.
+The worker also calls the LLM APIs (OpenAI, Anthropic) directly.
+
+Seven Compose services in development: `db`, `redis`, `mcp`, `web`, `worker`, `adminer`,
+`advisor` (one-shot CLI). Production (`docker-compose.prod.yml`) runs pre-built GHCR images,
+drops `advisor`, and adds an optional `cloudflared` connector (the `tunnel` profile). The
+tunnel is the only *public* ingress; the host also publishes ports 5180 (web), 5181
+(Adminer) and 5184 (MCP, which has no authentication), so keep those on a trusted network.
 
 ### 3.2 Component view
 
@@ -88,8 +92,8 @@ Seven Compose services: `db`, `redis`, `mcp`, `web`, `worker`, `admin`, `advisor
 | Analysis worker | Celery 5 (Redis broker) | Executes `analyse_stock` / `portfolio_analyse_stock`; owns the LangGraph run; publishes progress; persists results |
 | Agent framework | LangGraph + LangChain | `validate → 6-way parallel fan-out → consolidate` graph; typed state with reducer channels; graceful-degradation fallbacks |
 | LLM layer | `langchain-openai` + `langchain-anthropic` | Provider-agnostic factory `build_chat_model([provider:]tier)`; three tiers per provider; per-agent assignment (`AGENT_LLM_SPECS`) allowing mixed providers in one run |
-| MCP server | FastMCP (streamable HTTP) | Sole data path; exposes `validate_symbol` + six `fetch_*` tools; typed error marker protocol for not-found |
-| Data layer | requests + scrapers | Services (one per dimension) orchestrating clients: DragonFi (primary), PSE EDGE ×3 (registry/OHLCV/dividends/financials — also outage fallback), TradingView, Tavily |
+| MCP server | `MCPServer` from the `mcp` SDK (streamable HTTP) | Sole data path for the agents; exposes `validate_symbol`, six per-dimension `get_*` tools and `get_bsp_rates`; typed error marker protocol for not-found |
+| Data layer | requests + scrapers | Services (one per dimension) orchestrating clients: DragonFi (primary), PSE EDGE ×3 (registry/OHLCV/dividends/financials — also outage fallback), TradingView, BSP, Tavily |
 | Persistence | PostgreSQL (prod) / SQLite (dev, CLI) | Repository ABC + two implementations; idempotent migrations at startup |
 | Admin | Adminer (stock `adminer:latest` container, LAN-only) | Direct SQL access with the Postgres credentials: user-type promotion, passkey credential revocation, report inspection |
 | Frontend | Jinja2 + vanilla JS | Tala design system (token-driven CSS); SSE client with polling fallback; WebAuthn ceremonies; report visual decoration |
@@ -99,14 +103,14 @@ Seven Compose services: `db`, `redis`, `mcp`, `web`, `worker`, `admin`, `advisor
 
 | Decision | Rationale |
 |---|---|
-| MCP as the only data path | One network boundary to mock/trace; services reusable by CLI, web, and any future MCP consumer |
+| MCP as the agents' only data path | One network boundary to mock/trace; services reusable by CLI, web, and any future MCP consumer |
 | Verdict = deterministic weighted score, binary derived | Meter/labels/chips can never contradict; tuning via env weights + prompt rubrics, no retraining |
 | Same-ticker dedup via Redis `SET NX` + pre-generated task id | Identical concurrent requests cost one LLM run; joiners stream the winner's progress |
 | Trading-calendar freshness (3 PM PHT close, weekend roll-back) | Nothing changes between close and next open; Friday's report serves the whole weekend |
 | Graceful degradation with `data_gaps` channel | A dividend-less stock or one broken source yields an honest partial report, not a failure |
 | PSE EDGE fallbacks (validation, price, financials, REIT registry) | Survives total outage of the primary vendor, proven live during the 2026-07-23 DragonFi HTTP-515 incident |
 | Passkeys primary, OAuth as recovery | Passwordless with no account prerequisite; lost device ≠ lockout |
-| Content-hash static asset versioning | Cache-busting independent of release cadence (app version only bumps on GitHub Releases) |
+| Content-hash static asset versioning | Cache-busting independent of release cadence (the app version bumps when a merge to `main` rebuilds the image) |
 
 ---
 
@@ -116,22 +120,29 @@ Seven Compose services: `db`, `redis`, `mcp`, `web`, `worker`, `admin`, `advisor
 
 | Table | Purpose | Notable columns |
 |---|---|---|
-| `reports` | One row per completed analysis (shared across users) | `symbol`, `verdict` (binary, legacy-compatible), `score` (0–100, nullable for pre-scoring rows), `summary`, six `*_section` texts, `created_at` |
-| `users` | Account registry (passkey + OAuth) | `oid` (PK; `passkey:<uuid>` or provider subject), `email`, `provider`, `user_type` (0 normal / 1 elevated), login timestamps |
+| `reports` | One row per completed analysis (shared across users) | `symbol`, `verdict` (binary, legacy-compatible), `score` (0–100, nullable for pre-scoring rows), `summary`, six `*_section` texts, `movement_monthly_prices` and `warnings` (JSON), `created_at` |
+| `users` | Account registry (passkey + OAuth) | `oid` (PK; `passkey:<uuid>`, `email:<uuid>` or provider subject), `email`, `provider`, `user_type` (0 normal / 1 elevated), `disclaimer_version`, `disclaimer_accepted_at`, login timestamps |
 | `webauthn_credentials` | Passkey public keys | `credential_id`, `user_oid`, `public_key` (public material only), `sign_count`, `transports`, `aaguid` |
 | `user_symbols` | Per-user analysed-ticker history (drives sidebar) | `user_id` (email), `symbol`, timestamps |
 | `holdings` | Elevated users' positions | `user_id`, `symbol`, `shares`, `avg_cost` |
-| `portfolio_reports` | Private portfolio advisories | `user_id`, `symbol`, `analysis`, `base_report_id` |
+| `portfolio_reports` | Private portfolio advisories | `user_id`, `symbol`, `shares`, `avg_cost`, `analysis`, `base_report_id` |
+| `user_llm_keys` | Customers' own LLM keys (BYOK) | `user_id`, `provider`, `encrypted_key`, `key_hint` |
+| `user_llm_preferences` | Which saved key a user runs on | `user_id`, `active_provider` |
 
 ### 4.2 Redis keyspace
 
 | Key pattern | Purpose | Lifetime |
 |---|---|---|
-| `analysis:inflight:<SYMBOL>` | Same-ticker dedup lock (value = task id) | 10 min TTL + eager clear |
+| `analysis:inflight:<SYMBOL>` (BYOK runs: a scope that adds user and provider) | Same-ticker dedup lock (value = task id) | 10 min TTL + eager clear |
 | `analysis:task:<task_id>` | Reverse mapping for cancellation | 10 min TTL |
-| `analysis:progress:<task_id>` (+ pub/sub channel) | SSE state snapshot + live events | Run duration |
-| `ratelimit:<user>:<cutoff-day>` | Daily analysis counter (atomic Lua reserve/release) | Until next 3 PM PHT cutoff |
-| `portfolio:inflight:<user>:<symbol>` | Portfolio-run tracking for page refresh | 10 min TTL |
+| `analysis:state:<task_id>` | Latest progress event, replayed to late joiners | 15 min TTL |
+| `analysis:progress:<task_id>` | Pub/Sub channel for live progress events | — |
+| `ratelimit:analyse:<user>:<day>` | Daily analysis counter (atomic Lua reserve/release) | Until the next 3 PM PHT, every calendar day |
+| `portfolio:inflight:<user>:<symbol>` | Portfolio-run lock, also used to resume after a page refresh | 10 min TTL + eager clear |
+| `portfolio:chain:<base-task-id>` | Portfolio run waiting on a base run, so cancelling one releases the other | 10 min TTL |
+| `auth:active_session:*`, `auth:revoked_sid:*` | Single active session per user | Session lifetime / 24 h |
+| `auth:login_code:{used,attempts,cooldown}:*`, `auth:signup_code:cooldown:*` | Emailed-code replay, brute-force and resend guards | Minutes |
+| `ratelimit:llm_key_verify:*` | Throttle on verifying customer API keys | 10 min TTL |
 
 ### 4.3 Domain model (Pydantic)
 
@@ -155,19 +166,21 @@ sub-scores); `FinalReport`; and `SCORE_BANDS`/`score_band()` mapping scores to d
 | `/stream/<task_id>` | GET (SSE) | Live progress: snapshot replay + step events + terminal event (authenticated) |
 | `/status/<task_id>` | GET | Polling fallback; terminal payload includes `verdict`, `score`, `report_id` (authenticated) |
 | `/report/<symbol>`, `/report-by-id/<id>` | GET | Rendered report (guests allowed only for the 5 most recently analysed tickers; redirects to `/auth/login` otherwise) |
+| `/cancel/<task_id>` | POST | Cancel a running analysis (authenticated) |
 | `/history/<symbol>` | GET | Prior reports with band chips (same recent-5 guest gate) |
 | `/auth/passkey/*` | POST/GET | WebAuthn register/login (begin/complete), OTP verification, list/delete |
 | `/auth/*` | GET/POST | Login page (`login_prompt` banner), OAuth recovery (Entra ID, Google), logout |
 | `/api/holdings/<symbol>` | GET/POST/DELETE | Elevated: position CRUD |
 | `/api/portfolio-analyse/<symbol>`, `/api/portfolio-report/<symbol>` | POST/GET | Elevated: advisory run + fetch |
+| `/api/llm-keys`, `/api/llm-keys/preference`, `/api/llm-keys/<provider>` | GET/POST, PUT, DELETE | Customer LLM keys (BYOK) |
 | `/manifest.webmanifest`, `/sw.js`, `/offline` | GET | Public PWA manifest, root-scoped service worker, and offline fallback page |
 | `/healthz`, `/version`, `/disclaimer` | GET | Public liveness (DB + Redis checks), build version, and terms-of-use |
 
 ### 5.2 MCP tool interface
 
-`validate_symbol`, `fetch_stock_price`, `fetch_dividend_info`, `fetch_price_movement`,
-`fetch_fair_value`, `fetch_controversy_info`, `fetch_sentiment_info` — all keyed by
-`symbol`; typed payloads returned as structured content; not-found signalled by a
+`validate_symbol`, `get_stock_price`, `get_dividend_info`, `get_price_movement`,
+`get_fair_value`, `get_controversy_info`, `get_sentiment_info` — all keyed by
+`symbol` — and `get_bsp_rates`, which takes no argument; typed payloads returned as structured content; not-found signalled by a
 `SymbolNotFoundError:` message marker that the client re-raises as a typed exception
 (marker matched anywhere in the message — the MCP framework wraps tool errors).
 
@@ -178,16 +191,17 @@ sub-scores); `FinalReport`; and `SCORE_BANDS`/`score_band()` mapping scores to d
 | DragonFi | REST (`api.dragonfi.ph/api/v2`) | Primary: profiles, listing universe, valuation multiples, financial trends |
 | PSE EDGE | AJAX endpoints + HTML scraping | Authoritative registry (autocomplete), OHLCV, dividend declarations, stockData snapshot, audited annual financials, REIT identification — validation/price/financials fallback |
 | TradingView | Scanner API | Multi-period performance/volatility |
-| Tavily | Search API | News enrichment, global events, BSP policy-rate context |
+| BSP | HTTPS (`www.bsp.gov.ph`) | Official key interest rates and the USD/PHP reference rate |
+| Tavily | Search API | News enrichment, global events, supplementary policy-rate news |
 | OpenAI / Anthropic | LangChain chat APIs | Per-agent LLMs (three tiers per provider) |
 
 ---
 
 ## 6. Technology stack
 
-Python ≥ 3.14 · Flask 3 · Celery 5 + Redis 6.4 (kombu pins redis < 6.5) · PostgreSQL /
+Python ≥ 3.14 · Flask 3 · Celery 5 + Redis 8 · PostgreSQL /
 SQLite · LangGraph 1.x + LangChain 1.x · `langchain-openai` / `langchain-anthropic` ·
-FastMCP (`mcp` ≥ 1.28) · webauthn 3 + MSAL + Google OAuth · gunicorn + gevent ·
+`mcp` SDK 2.x (`MCPServer`) · webauthn 3 + MSAL + Google OAuth · gunicorn + gevent ·
 Jinja2 + vanilla JS (no frontend framework) · fpdf2 (PDF export) · Langfuse (optional
 tracing) · pytest / ruff / pyright · uv (dependency compilation) · Docker Compose ·
 GitHub Actions + GHCR · Cloudflare tunnel.
@@ -198,24 +212,32 @@ GitHub Actions + GHCR · Cloudflare tunnel.
 
 - **Authentication:** WebAuthn passkeys primary (open self-signup, email-first, address
   ownership proven by an emailed 6-digit code — the newest two codes stay valid so a
-  resend never strands the email being read);
+  resend never strands the email being read); existing accounts without a usable passkey
+  get a single-use sign-in code valid for 1 minute. One active session per user: a new
+  sign-in revokes the previous one;
   server verifies against the **configured** RP ID/origin, never request headers (safe
   behind the tunnel). OAuth (Entra ID, Google) retained as recovery. Session cookies via
   Flask-Session (Redis-backed in prod).
-- **Anti-enumeration:** unknown emails receive deterministic decoy credential lists; all
-  registration/login failures share uniform generic messages.
+- **Enumeration trade-off:** the email-first login flow deliberately tells a visitor whether
+  an address has an account (so that new users are guided to sign up). Sending codes is
+  limited to one per address per minute; other registration/login failures share generic
+  messages.
 - **Account-takeover guard:** anonymous callers can never attach a passkey to an existing
   email; adding devices requires an authenticated session.
 - **Authorisation:** unauthenticated visitors (when auth is enabled) may browse `/` and view
   reports/history only for the **5 most recently analysed stocks** (`_ANON_RECENT_LIMIT = 5`);
   searching or requesting any ticker outside the recent 5 (even if previously analysed) or
   dispatching a new analysis requires sign-in and redirects back (`session["next_url"]`) upon
-  completion. Once signed in, `user_type` gates elevated features (unlimited runs, cache
-  bypass, portfolio advisory); admins promote via the back-office; login upserts never
+  completion. Once signed in, `user_type` gates elevated features (unlimited runs,
+  portfolio advisory); admins promote via the back-office; login upserts never
   overwrite `user_type`.
 - **CSRF:** token in session + `X-CSRFToken` header on state-changing JS calls.
 - **Secrets:** environment-injected at runtime; never baked into images; compose forwards an
-  explicit allowlist; the app fails fast when the *selected* LLM provider's key is absent.
+  explicit allowlist; an analysis fails with a clear
+  message when the *selected* LLM provider's key is absent, and the app refuses to start
+  with sign-in enabled and a missing or published placeholder `FLASK_SECRET_KEY`.
+- **Customer API keys (BYOK):** encrypted at rest (Fernet, HKDF-derived key), shown only as
+  masked hints, and used only for that customer's runs.
 - **Data stored:** passkey **public** keys only; no passwords anywhere; reports are shared,
   authenticated home/sidebar history is scoped by `user_symbols` (with guest access capped to
   the global recent 5), and portfolio data is private per user.
@@ -257,15 +279,15 @@ overlay (collector + Jaeger + Prometheus + Grafana) exists for deep dives.
 ## 11. Deployment and CI/CD
 
 - **Environments:** local dev (Compose, hot SQLite optional), production (Compose from GHCR
-  images + cloudflared; only the tunnel is exposed).
+  images, optionally with cloudflared; only the tunnel is public).
 - **Pipeline:** `develop` → CI (ruff, pyright, unit + integration tests) → merge-commit-only
   promotion to `main` → path-gated multi-arch image builds (app image rebuilds only when its
-  build inputs change; admin separately) → GHCR push → optional Azure/SSH deploys.
+  build inputs change) → GHCR push → optional Azure/SSH deploys.
 - **Versioning:** fully automatic and **tag-driven** — every merge to `main` that rebuilds the
   app image mints an annotated `vX.Y.Z` tag (patch+1, floored by the committed
   `pyproject.toml` version), bakes it into the build, tags the image `latest` + `X.Y.Z`, and
-  verifies the published artifact reports that version. App version, git tag, and image tag
-  cannot drift; `GET /version` reports the running build. Static-asset cache keys remain
+  verifies the published artifact reports that version. App version, git tag, and GHCR image tag
+  cannot drift (images the Azure job builds itself report the `pyproject.toml` version); `GET /version` reports the running build. Static-asset cache keys remain
   content hashes, independent of version.
 - **Dependency locking:** `uv pip compile --extra=postgres` produces `requirements.txt`
   (the `postgres` extra carries psycopg2 and is mandatory).
@@ -274,7 +296,6 @@ overlay (collector + Jaeger + Prometheus + Grafana) exists for deep dives.
 
 | Item | Type | Notes |
 |---|---|---|
-| Redis ceiling 6.4.x | Constraint | `celery[redis]` → kombu pins `redis < 6.5`; upgrading to Redis 8 requires replacing the Celery broker |
 | PSE EDGE scraping | Risk | HTML/label changes break fallback parsers; mitigated by fixture-pinned tests and honest-gap degradation |
 | EDGE autocomplete omits preferred shares | Constraint | An EDGE no-match is never treated as definitive; definitive rejection requires the DragonFi universe |
 | DragonFi single primary vendor | Risk (mitigated) | EDGE fallbacks cover validation/price/financials/REIT; dividend yield/payout still DragonFi-only |
@@ -284,7 +305,7 @@ overlay (collector + Jaeger + Prometheus + Grafana) exists for deep dives.
 
 ## 13. Future considerations (recorded backlog)
 
-True FFO via depreciation data (real 17-Q parsing), an authoritative BSP/PDS rates client
-(replacing web-search rate context and enabling a DDM discount rate), property-level REIT
+True FFO via depreciation data (real 17-Q parsing), a DDM discount rate built on the
+official BSP rates that the sentiment service already fetches, property-level REIT
 fundamentals (occupancy/WALE/tenant mix), account linking across auth providers
 (email-collision edge), and PSE holiday calendar population.

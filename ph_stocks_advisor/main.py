@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ph_stocks_advisor.data.models import FinalReport, normalize_symbol
 from ph_stocks_advisor.export import FORMATTER_REGISTRY, get_formatter
-from ph_stocks_advisor.export.formatter import DATA_SOURCES, DISCLAIMER
+from ph_stocks_advisor.export.formatter import DATA_SOURCES, DISCLAIMER, default_output_path
 from ph_stocks_advisor.graph.workflow import run_analysis
 from ph_stocks_advisor.infra.config import get_repository
 from ph_stocks_advisor.infra.repository import ReportRecord
@@ -69,7 +69,7 @@ def _parse_args() -> argparse.Namespace:
         "--output",
         type=str,
         default=None,
-        help="Output path (default: <SYMBOL>_report.<ext>)",
+        help="Output path (default: <SYMBOL>_report.<ext>; with several formats only the extension changes)",
     )
     return parser.parse_args()
 
@@ -130,15 +130,13 @@ def _analyse_single(symbol: str, requested_formats: list[str], output_path: str 
         rec = ReportRecord.from_final_report(report)
         for fmt_name in requested_formats:
             formatter = get_formatter(fmt_name)
-            default_name = f"{symbol}_report{formatter.file_extension}"
-            if output_path:
-                out = Path(output_path)
+            if not output_path:
+                out = default_output_path(symbol, formatter)
+            elif len(requested_formats) > 1:
+                # One path cannot hold two formats — keep the name, vary the suffix.
+                out = Path(output_path).with_suffix(formatter.file_extension)
             else:
-                from ph_stocks_advisor.infra.config import get_settings
-
-                output_dir = get_settings().output_dir
-                out = Path(output_dir) / default_name if output_dir else Path(default_name)
-            out.parent.mkdir(parents=True, exist_ok=True)
+                out = Path(output_path)
             formatter.write(rec, out)
             print(f"{formatter.emoji} {formatter.format_label} saved to {out}")
 

@@ -2,13 +2,13 @@
 
 One request, traced through every layer: `analyse("TEL")` after market close, no report since the last cutoff.
 
-## 1 · `POST /analyse` — `web/app.py`
+## 1 · `POST /analyse` — `web/analysis_routes.py`
 
-Session user resolved (`user_id` = email). Unauthenticated visitors (`auth_enabled` and no session) may only open cached hits among the 5 most recently analysed tickers — any older or unanalysed ticker returns `401 login_required` and redirects to `/auth/login`. For signed-in users, a fresh run costs a rate-limit slot — reserved atomically, **released if the run fails**. Market open, or a report newer than the last 15:00 cutoff? Serve that instead — no task.
+Session user resolved (`user_id` = email). Unauthenticated visitors (`auth_enabled` and no session) may only open cached hits among the 5 most recently analysed tickers — any older or unanalysed ticker returns `401 login_required` and redirects to `/auth/login`. Market open, or a report newer than the last 15:00 cutoff? Serve that instead — no task.
 
 ## 2 · `SET NX analysis:inflight:TEL` — ★ one run per ticker
 
-The first requester claims the ticker with a pre-generated task id and queues `analyse_stock`. Anyone else asking for TEL in the meantime gets the **same** task id and attaches to its SSE stream — snapshot first, then live events.
+The first requester claims the ticker with a pre-generated task id and queues `analyse_stock`. Anyone else asking for TEL in the meantime gets the **same** task id and attaches to its SSE stream — snapshot first, then live events. Only the winner spends a rate-limit slot — reserved atomically after the claim, **released if the run fails**.
 
 ## 3 · `run_analysis("TEL")` — worker · `graph/workflow.py`
 
@@ -28,15 +28,17 @@ Large-tier structured output: summary sections, six sub-scores → weighted 0–
 
 ## The completion event
 
-What the SSE stream (and the task result) carries:
+What the SSE stream carries (the task result has the same fields, without `step`, `label` and `done`):
 
 ```json
 {
   "step":      5,        // Saving — the last of six progress phases
+  "label":     "Saving report",
   "done":      true,
   "symbol":    "TEL",
   "verdict":   "BUY",    // legacy binary — kept for compatibility
   "score":     72,       // 0–100; the five-band label drives the UI
+  "warnings":  [],       // data gaps and other quality notes
   "report_id": 123       // → /report-by-id/123 · /report/TEL
 }
 ```

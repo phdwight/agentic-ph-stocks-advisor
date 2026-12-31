@@ -1,7 +1,7 @@
 # services
 
 ## Overview
-Domain service layer that orchestrates external data clients (DragonFi, PSE EDGE, TradingView, Tavily) and analytical helpers into typed Pydantic domain models (`StockPrice`, `DividendInfo`, `PriceMovement`, `FairValueEstimate`, `ControversyInfo`, `SentimentInfo`) with deterministic calculations and multi-source fallback paths.
+Domain service layer that orchestrates external data clients (DragonFi, PSE EDGE, TradingView, BSP, Tavily) and analytical helpers into typed Pydantic domain models (`StockPrice`, `DividendInfo`, `PriceMovement`, `FairValueEstimate`, `ControversyInfo`, `SentimentInfo`, `BSPKeyRates`) with deterministic calculations and multi-source fallback paths.
 
 ## Interface
 - `[controversy.py:fetch_controversy_info]` - `(symbol: str) -> ControversyInfo`: Normalizes symbol, detects historical daily price spikes and volatility/valuation risk factors from 1-year PSE EDGE OHLCV data, checks PSE EDGE trading status and official suspension disclosures, fetches up to 5 recent news headlines from DragonFi, and returns a `ControversyInfo` model.
@@ -14,18 +14,19 @@ Domain service layer that orchestrates external data clients (DragonFi, PSE EDGE
 - `[valuation.py:fetch_fair_value]` - `(symbol: str) -> FairValueEstimate`: Normalizes symbol and computes fundamental valuation metrics (P/E, P/B, book value, EPS, Graham Number fair value or 15x EPS fallback, discount percentage, and REIT status) from DragonFi profile/valuation endpoints with fallback to PSE EDGE snapshot and annual financials.
 
 ## Invariants
-- `[controversy.py:fetch_controversy_info]` - Input `symbol` is normalized via `symbol.upper().replace('.PS', '')` before any client calls or model construction (also enforced in `[dividend.py:fetch_dividend_info]`, `[movement.py:fetch_price_movement]`, `[price.py:fetch_stock_price]`, `[sentiment.py:fetch_sentiment_info]`, and `[valuation.py:fetch_fair_value]`).
-- `[controversy.py:_fetch_history]` - Catches all exceptions from `fetch_pse_edge_ohlcv(symbol, days=365)` and always returns a `pd.DataFrame` (empty on failure), never raising.
+- `[controversy.py:fetch_controversy_info]` - Input `symbol` is normalized via `normalize_symbol()` before any client calls or model construction (also enforced in `[dividend.py:fetch_dividend_info]`, `[movement.py:fetch_price_movement]`, `[price.py:fetch_stock_price]`, `[sentiment.py:fetch_sentiment_info]`, and `[valuation.py:fetch_fair_value]`).
+- `[controversy.py:_fetch_history]` - Catches all exceptions from `fetch_pse_edge_ohlcv(symbol, days=365)` and always returns a `pd.DataFrame` (empty on failure), never raising. An empty history adds a risk factor saying the spike and volatility checks could not run, so it never reads as "no anomalies".
 - `[controversy.py:fetch_controversy_info]` - Daily return is flagged as a sudden spike only if both `abs(ret) > s.spike_std_multiplier * std_ret` and `abs(ret) > s.spike_min_abs_return` hold.
-- `[dividend.py:fetch_dividend_info]` - DragonFi `dividendYield` (`div_yield_raw`) is normalized to a decimal via `div_yield_raw / 100.0 if div_yield_raw > 1 else div_yield_raw`.
+- `[dividend.py:fetch_dividend_info]` - DragonFi `dividendYield` (`div_yield_raw`) is always a percentage (`0.8` means 0.8%) and is normalized to a decimal via `div_yield_raw / 100.0`.
 - `[dividend.py:fetch_dividend_info]` - `payout_ratio` and `fcf_payout_ratio` are computed deterministically in code (`round(total_dividends / latest_ni, 4)` and `round((dividend_rate * shares_outstanding) / latest_fcf, 4)`) only when `dividend_rate > 0`, `shares_outstanding > 0`, and latest net income / FCF > 0; otherwise they default to `0.0`.
 - `[dividend.py:fetch_dividend_info]` - `is_reit` is resolved deterministically from registry/profile data (`bool(profile.get('isREIT', False))` or `is_reit_from_edge(symbol) is True` during a DragonFi profile outage, mapping unknown `None` to `False`) and preserved even when dividend yield is zero or unavailable (same deterministic REIT contract enforced in `[sentiment.py:_fetch_profile_context]` and `[valuation.py:fetch_fair_value]`).
 - `[dividend.py:fetch_dividend_info]` - The PSE EDGE outage enrichment branch (`if not profile:`) only executes when DragonFi returns no profile at all; a live profile with `div_yield_raw <= 0` skips enrichment and returns a minimal `DividendInfo(symbol=symbol, is_reit=is_reit)`.
 - `[movement.py:_classify_trend]` - Classifies `change_pct` strictly as `TrendDirection.UPTREND` when `> s.trend_up_threshold`, `TrendDirection.DOWNTREND` when `< s.trend_down_threshold`, and `TrendDirection.SIDEWAYS` otherwise.
-- `[movement.py:fetch_price_movement]` - `monthly_prices` in the primary OHLCV branch contains at most the last 365 daily closing prices (`[-365:]`), rounded to 2 decimal places.
+- `[movement.py:fetch_price_movement]` - `monthly_prices` in the primary OHLCV branch contains at most the last 365 daily closing prices (`[-365:]`), rounded by `round_price` so sub-peso prices keep their precision.
+- `[movement.py:fetch_price_movement]` - Without PSE EDGE history, only TradingView's `perf_year` is used as the 1-year change; the 52-week low is never treated as last year's price. Figures that cannot be computed stay `0` and a catalyst line says so. "No trades over the past year" is claimed only when the suspension's known start date covers the whole year.
 - `[price.py:fetch_stock_price]` - `StockPrice.currency` is always hardcoded to `'PHP'`, and complete failure across DragonFi and PSE EDGE returns `StockPrice(symbol=symbol, current_price=0.0, currency='PHP')`.
-- `[valuation.py:_graham_number]` - Computes `round(math.sqrt(22.5 * eps * book_value), 2)` only when both `eps > 0` and `book_value > 0`; otherwise returns `0.0`.
-- `[valuation.py:fetch_fair_value]` - When `_graham_number` returns `0.0` (e.g., missing/non-positive book value) but `eps > 0` (or `pe > 0 and current_price > 0`), `estimated_fair_value` falls back to `15 * EPS` (`round((current_price / pe) * 15, 2)` or `round(eps * 15, 2)`).
+- `[valuation.py:_graham_number]` - Computes the unrounded `math.sqrt(22.5 * eps * book_value)` only when both `eps > 0` and `book_value > 0`; otherwise returns `0.0`.
+- `[valuation.py:fetch_fair_value]` - When `_graham_number` returns `0.0` (e.g., missing/non-positive book value) but `eps > 0` (or `pe > 0 and current_price > 0`), `estimated_fair_value` falls back to `15 * EPS`. Values are rounded (`round_price`) only on output.
 - `[valuation.py:_discount_pct]` - Computes `round(((fair_value - current_price) / fair_value) * 100, 2)` when `fair_value > 0` (positive = undervalued, negative = overvalued), else `0.0`.
 
 ## Side Effects
@@ -33,7 +34,7 @@ Domain service layer that orchestrates external data clients (DragonFi, PSE EDGE
 - `[dividend.py:fetch_dividend_info]` - Performs network I/O via DragonFi (`fetch_stock_profile`, `fetch_annual_income_trends`, `fetch_annual_cashflow_trends`) and PSE EDGE (`fetch_recent_dividend_declarations`, `fetch_company_dividend_announcements`, `fetch_annual_financials`, `is_reit_from_edge`), and emits warnings via `logger.warning` on client failures or missing dividend data.
 - `[movement.py:fetch_price_movement]` - Performs network I/O via `fetch_pse_edge_ohlcv` (PSE EDGE), `fetch_stock_profile` (DragonFi), and `fetch_tradingview_snapshot` (TradingView), reads settings via `get_settings()`, and logs fallback transitions via `logger.info`.
 - `[price.py:fetch_stock_price]` - Performs network I/O via `fetch_stock_profile` (DragonFi) and fallback `fetch_stock_snapshot` (PSE EDGE), reads settings via `get_settings()` in `detect_price_catalysts`, and logs fallback/failure warnings via `logger.warning`.
-- `[sentiment.py:fetch_sentiment_info]` - Performs network I/O via DragonFi (`fetch_stock_profile`), PSE EDGE (`is_reit_from_edge`), and Tavily (`search_global_events`, `search_bsp_rate`), logging upstream failures and empty macro/news results via `logger.warning`.
+- `[sentiment.py:fetch_sentiment_info]` - Performs network I/O via DragonFi (`fetch_stock_profile`), PSE EDGE (`is_reit_from_edge`), BSP (`fetch_bsp_key_rates`), and Tavily (`search_global_events`, `search_bsp_rate`), logging upstream failures and empty macro/news results via `logger.warning`.
 - `[valuation.py:fetch_fair_value]` - Performs network I/O via DragonFi (`fetch_stock_profile`, `fetch_security_valuation`) and fallback PSE EDGE (`fetch_stock_snapshot`, `fetch_annual_financials`, `is_reit_from_edge`), and logs warnings via `logger.warning` when falling back or when valuation data is unavailable.
 
 ## Verification

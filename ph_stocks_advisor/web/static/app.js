@@ -11,7 +11,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const STORAGE_KEY = "ph_advisor_tasks";
   const STALE_NOTICE_KEY = "ph_advisor_stale_notice";
   const POLL_MS = 3000;
-  const STALE_MS = 10 * 60 * 1000; // auto-expire tasks older than 10 min
+  // Auto-expire tasks. Slightly longer than the server's 10-minute stream limit,
+  // so its "timed out" message still finds the task it belongs to.
+  const STALE_MS = 11 * 60 * 1000;
   const NOTICE_AUTO_FADE_MS = 10000;
 
   const form = document.getElementById("analyse-form");
@@ -112,6 +114,27 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     delete tasks[symbol];
     saveTasks(tasks);
+  }
+
+  /** True while *taskId* is still the live, unexpired task for *symbol*. */
+  function isCurrentTask(symbol, taskId) {
+    const task = loadTasks()[symbol];
+    return Boolean(task) && task.taskId === taskId && Date.now() - task.ts <= STALE_MS;
+  }
+
+  /** Auto-dismiss a finished card unless a newer run has replaced it. */
+  function dismissLater(symbol, taskId) {
+    setTimeout(() => {
+      if (loadTasks()[symbol]?.taskId === taskId) removeTask(symbol);
+      // Always redraw: another tab may already have removed the shared task.
+      renderTracker();
+    }, 8000);
+  }
+
+  function escapeHtml(value) {
+    const span = document.createElement("span");
+    span.textContent = value;
+    return span.innerHTML.replace(/"/g, "&quot;");
   }
 
   /* ================================================================== */
@@ -219,7 +242,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Replace any existing chip for this symbol so refreshed reports show
     // the updated verdict band and today's date at the front.
-    const existing = chipsContainer.querySelector(`[data-symbol="${symbol}"]`);
+    const existing = chipsContainer.querySelector(`[data-symbol="${CSS.escape(symbol)}"]`);
     if (existing) existing.remove();
 
     // Show the section if it was hidden (no previous stocks)
@@ -231,11 +254,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const dateStr = `${monthNames[now.getMonth()]} ${String(now.getDate()).padStart(2, "0")}`;
 
     const chip = document.createElement("a");
-    chip.href = `/report/${symbol}`;
+    chip.href = `/report/${encodeURIComponent(symbol)}`;
     chip.className = "stock-chip stock-chip-new";
     chip.dataset.symbol = symbol;
     chip.innerHTML = `
-      <span class="chip-symbol">${symbol}</span>
+      <span class="chip-symbol">${escapeHtml(symbol)}</span>
       <span class="chip-verdict badge-sm ${chipInfo.cls}">${chipInfo.label}</span>
       <span class="chip-date">${dateStr}</span>`;
 
@@ -329,8 +352,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const chipInfo = bandChip(verdict, score);
     const li = document.createElement("li");
     li.innerHTML = `
-      <a href="/report/${encodeURIComponent(symbol)}" class="sidebar-ticker" data-symbol="${symbol}">
-        <span class="sidebar-ticker-symbol">${symbol}</span>
+      <a href="/report/${encodeURIComponent(symbol)}" class="sidebar-ticker" data-symbol="${escapeHtml(symbol)}">
+        <span class="sidebar-ticker-symbol">${escapeHtml(symbol)}</span>
         <span class="sidebar-ticker-verdict badge-sm ${chipInfo.cls}">${chipInfo.label}</span>
       </a>`;
     tickers.prepend(li);
@@ -400,6 +423,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     for (const sym of remaining) {
       const t = tasks[sym];
+      const label = escapeHtml(sym);
       const row = document.createElement("tr");
 
       if (t.status === "pending") {
@@ -408,35 +432,35 @@ document.addEventListener("DOMContentLoaded", () => {
         const stepLabel = t.stepLabel || stepLabels[Math.min(step, stepLabels.length - 1)];
         row.className = "tracker-row tracker-row-pending";
         row.innerHTML = `
-          <td><span class="chip-symbol">${sym}</span></td>
+          <td><span class="chip-symbol">${label}</span></td>
           <td>
             <span class="tracker-status-pill pending-pill"><span class="tracker-dot" aria-hidden="true"></span><span class="tracker-step-text"></span></span>
           </td>
-          <td><span class="tracker-elapsed" data-ts="${t.ts}"></span></td>
+          <td><span class="tracker-elapsed" data-ts="${Number(t.ts)}"></span></td>
           <td class="tracker-actions">
-            <button type="button" class="tracker-cancel" data-symbol="${sym}" data-task="${t.taskId}" aria-label="Cancel ${sym} analysis" title="Cancel">✕</button>
+            <button type="button" class="tracker-cancel" data-symbol="${label}" data-task="${escapeHtml(t.taskId)}" aria-label="Cancel ${label} analysis" title="Cancel">✕</button>
           </td>`;
         row.querySelector(".tracker-step-text").textContent = `${stepLabel}…`;
       } else if (t.status === "done") {
         row.className = "tracker-row tracker-row-done";
         row.innerHTML = `
-          <td><span class="chip-symbol">${sym}</span></td>
+          <td><span class="chip-symbol">${label}</span></td>
           <td><span class="tracker-status-pill done-pill">✓ Complete</span></td>
           <td></td>
           <td class="tracker-actions">
-            <a href="/report/${encodeURIComponent(sym)}" class="btn-small" aria-label="View ${sym} report">View</a>
-            <button type="button" class="tracker-dismiss" data-symbol="${sym}" aria-label="Dismiss ${sym}">✕</button>
+            <a href="/report/${encodeURIComponent(sym)}" class="btn-small" aria-label="View ${label} report">View</a>
+            <button type="button" class="tracker-dismiss" data-symbol="${label}" aria-label="Dismiss ${label}">✕</button>
           </td>`;
       } else if (t.status === "error") {
         const fullMsg = t.msg || "Unknown error";
         row.className = "tracker-row tracker-row-error";
         row.innerHTML = `
-          <td><span class="chip-symbol">${sym}</span></td>
+          <td><span class="chip-symbol">${label}</span></td>
           <td><span class="tracker-status-pill error-pill"></span></td>
           <td></td>
           <td class="tracker-actions">
-            <button type="button" class="tracker-retry" data-symbol="${sym}" aria-label="Retry ${sym} analysis">↻ Retry</button>
-            <button type="button" class="tracker-dismiss" data-symbol="${sym}" aria-label="Dismiss ${sym}">✕</button>
+            <button type="button" class="tracker-retry" data-symbol="${label}" aria-label="Retry ${label} analysis">↻ Retry</button>
+            <button type="button" class="tracker-dismiss" data-symbol="${label}" aria-label="Dismiss ${label}">✕</button>
           </td>`;
         const errPill = row.querySelector(".error-pill");
         // Leave full text in the DOM so screen readers and copy keep it; CSS ellipsis truncates visually.
@@ -479,7 +503,7 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
           const cancelResp = await fetch(`/cancel/${taskId}`, {
             method: "POST",
-            headers: { "X-CSRFToken": document.querySelector('meta[name="csrf-token"]')?.content || "" },
+            headers: { Accept: "application/json", "X-CSRFToken": document.querySelector('meta[name="csrf-token"]')?.content || "" },
           });
           if (cancelResp.status === 401 || (cancelResp.redirected && cancelResp.url.includes("/auth/login"))) {
             const cancelData = await cancelResp.json().catch(() => ({}));
@@ -562,6 +586,22 @@ document.addEventListener("DOMContentLoaded", () => {
   /*  Form submission                                                   */
   /* ================================================================== */
 
+  /** Restate the quota-reset time of an error response in the visitor's timezone. */
+  function localizeQuotaReset(data) {
+    const msg = data.error || "Something went wrong.";
+    const reset = data.reset_at ? new Date(data.reset_at) : null;
+    if (!reset || Number.isNaN(reset.getTime())) return msg;
+    const time = reset.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+      timeZoneName: "short",
+    });
+    // The quota resets every day, so the next reset is never later than tomorrow.
+    const day = reset.toDateString() === new Date().toDateString() ? "today" : "tomorrow";
+    return msg.replace(/Your quota resets .+$/, `Your quota resets ${day} at ${time}.`);
+  }
+
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
 
@@ -583,6 +623,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const resp = await fetch("/analyse", {
         method: "POST",
         headers: {
+          Accept: "application/json",
           "Content-Type": "application/x-www-form-urlencoded",
           "X-CSRFToken": document.querySelector('meta[name="csrf-token"]')?.content || "",
         },
@@ -615,29 +656,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       if (!resp.ok) {
-        let msg = data.error || "Something went wrong.";
-        if (data.reset_at) {
-          const resetDate = new Date(data.reset_at);
-          const localTime = resetDate.toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: true,
-            timeZoneName: "short",
-          });
-          // Localize any "3:00 PM PHT" reset tail.
-          // The server may say "after 3:00 PM PHT" or
-          // "tomorrow after 3:00 PM PHT".
-          msg = msg
-            .replace(
-              /Your quota resets .+$/,
-              `Your quota resets at ${localTime}.`
-            )
-            .replace(
-              /(tomorrow )?after 3:00\u202fPM PHT\.?$/,
-              (_, tom) => `${tom || ""}after ${localTime}.`
-            );
-        }
-        flashError(msg, data.symbol);
+        flashError(localizeQuotaReset(data), data.report_id ? data.symbol : undefined);
         return;
       }
 
@@ -654,9 +673,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (data.task_id) {
         // Analysis dispatched — open SSE stream for real-time updates
-        addTask(symbol, data.task_id);
+        // Track the server's canonical ticker, which may differ from the typed text.
+        const tracked = data.symbol || symbol;
+        addTask(tracked, data.task_id);
         renderTracker();
-        streamStatus(data.task_id, symbol);
+        streamStatus(data.task_id, tracked);
       } else {
         flashError(data.error || "Something went wrong.");
       }
@@ -684,8 +705,13 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
+    activeSources[symbol]?.close();
     const source = new EventSource(`/stream/${taskId}`);
     activeSources[symbol] = source;
+    const closeSource = () => {
+      source.close();
+      if (activeSources[symbol] === source) delete activeSources[symbol];
+    };
 
     source.onmessage = (event) => {
       try {
@@ -693,6 +719,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (data.session_revoked) {
           _redirectOnUnauthorized(null, data);
+          return;
+        }
+
+        if (!isCurrentTask(symbol, taskId)) {
+          closeSource();
+          renderTracker();
           return;
         }
 
@@ -706,19 +738,17 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         if (data.done) {
-          source.close();
-          delete activeSources[symbol];
+          closeSource();
 
           if (data.error) {
-            const failLabel = data.label || "Analysis";
-            updateTask(symbol, "error", { msg: `Failed ${failLabel.toLowerCase()}: ${data.error}` });
+            updateTask(symbol, "error", { msg: `Failed: ${data.error}` });
           } else {
             updateTask(symbol, "done", {
               verdict: data.verdict || "",
               score: data.score,
               report_id: data.report_id,
             });
-            setTimeout(() => { removeTask(symbol); renderTracker(); }, 8000);
+            dismissLater(symbol, taskId);
           }
           renderTracker();
         }
@@ -727,8 +757,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     source.onerror = () => {
       // SSE connection failed — close and fall back to polling.
-      source.close();
-      delete activeSources[symbol];
+      closeSource();
       pollStatus(taskId, symbol);
     };
   }
@@ -738,6 +767,12 @@ document.addEventListener("DOMContentLoaded", () => {
    */
   function pollStatus(taskId, symbol) {
     const interval = setInterval(async () => {
+      // Cancelled, expired or replaced by a newer run — nothing left to report.
+      if (!isCurrentTask(symbol, taskId)) {
+        clearInterval(interval);
+        renderTracker();
+        return;
+      }
       try {
         const resp = await fetch(`/status/${taskId}`, { priority: "low" });
         const data = await resp.json().catch(() => ({}));
@@ -750,12 +785,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (data.done) {
           clearInterval(interval);
+          if (!isCurrentTask(symbol, taskId)) return;
           if (data.error) {
             updateTask(symbol, "error", { msg: `Failed: ${data.error}` });
           } else {
             updateTask(symbol, "done", { verdict: data.verdict || "", score: data.score });
             // Auto-dismiss completed tasks after 8 seconds
-            setTimeout(() => { removeTask(symbol); renderTracker(); }, 8000);
+            dismissLater(symbol, taskId);
           }
           renderTracker();
         }
@@ -838,10 +874,9 @@ document.addEventListener("DOMContentLoaded", () => {
   renderTracker();
 
   // Resume SSE streams for any tasks still pending
-  for (const sym of Object.keys(boot)) {
-    if (boot[sym].status === "pending" && boot[sym].taskId) {
-      streamStatus(boot[sym].taskId, sym);
-    }
+  // (re-read: rendering has just dropped the expired ones)
+  for (const [sym, task] of Object.entries(loadTasks())) {
+    if (task.status === "pending" && task.taskId) streamStatus(task.taskId, sym);
   }
 
   // Surface any stale-report refresh notice queued from another page's sidebar
@@ -917,6 +952,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const resp = await fetch("/analyse", {
         method: "POST",
         headers: {
+          Accept: "application/json",
           "Content-Type": "application/x-www-form-urlencoded",
           "X-CSRFToken": document.querySelector('meta[name="csrf-token"]')?.content || "",
         },
@@ -960,9 +996,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (data.task_id) {
         if (transition) transition.rollback();
-        addTask(symbol, data.task_id);
+        // Track the server's canonical ticker, which may differ from the typed text.
+        const tracked = data.symbol || symbol;
+        addTask(tracked, data.task_id);
         renderTracker();
-        streamStatus(data.task_id, symbol);
+        streamStatus(data.task_id, tracked);
         flashNotice(staleRefreshMessage(symbol, data.status));
         (noticeArea || trackerPanel)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
         return;
@@ -970,7 +1008,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (!resp.ok && data.error) {
         if (transition) transition.rollback(data.error);
-        flashError(data.error, data.symbol);
+        flashError(localizeQuotaReset(data), data.report_id ? data.symbol : undefined);
         return;
       }
 

@@ -700,7 +700,7 @@ class TestPortfolioAutoChain:
         data = resp.get_json()
         assert data["status"] == "started"
         assert data["chained"] is True
-        assert data["task_id"] == "base-task-001"
+        assert data["task_id"] == mock_base_sig.apply_async.call_args.kwargs["task_id"]
         # A pre-assigned portfolio task ID must be included so the
         # frontend can poll it after the base task finishes.
         assert "portfolio_task_id" in data
@@ -797,16 +797,17 @@ class TestPortfolioAutoChain:
 
         assert resp.status_code == 200
         data = resp.get_json()
-        assert data["task_id"] == "base-task-mbt"
+        base_task_id = data["task_id"]
+        assert base_task_id == mock_base_sig.apply_async.call_args.kwargs["task_id"]
 
         # The inflight lock must have been set with the base task's ID.
         calls = mock_redis_inst.set.call_args_list
         inflight_call = [c for c in calls if c[0][0] == "analysis:inflight:MBT"]
         assert len(inflight_call) == 1
-        assert inflight_call[0][0][1] == "base-task-mbt"
+        assert inflight_call[0][0][1] == base_task_id
 
         # The reverse mapping must also use the base task ID.
-        reverse_call = [c for c in calls if c[0][0] == "analysis:task:base-task-mbt"]
+        reverse_call = [c for c in calls if c[0][0] == f"analysis:task:{base_task_id}"]
         assert len(reverse_call) == 1
 
     def test_portfolio_task_id_set_on_linked_signature(self, client):
@@ -917,9 +918,6 @@ class TestPortfolioInflight:
         ):
             mock_redis_inst = MagicMock()
             mock_redis.return_value = mock_redis_inst
-            mock_result = MagicMock()
-            mock_result.id = "pf-task-standalone"
-            mock_task.delay.return_value = mock_result
 
             resp = client.post("/api/portfolio-analyse/TEL")
 
@@ -928,7 +926,9 @@ class TestPortfolioInflight:
         set_calls = mock_redis_inst.set.call_args_list
         pf_inflight_call = [c for c in set_calls if c[0][0] == "portfolio:inflight:elevated@test.com:TEL"]
         assert len(pf_inflight_call) == 1
-        assert pf_inflight_call[0][0][1] == "pf-task-standalone"
+        task_id = resp.get_json()["task_id"]
+        assert pf_inflight_call[0][0][1] == task_id
+        assert mock_task.apply_async.call_args.kwargs["task_id"] == task_id
 
     def test_report_page_shows_spinner_when_inflight(self, client):
         """When a portfolio analysis is in-flight, the report page renders
@@ -1053,3 +1053,100 @@ def test_report_page_exposes_symbol_for_portfolio_js(client):
     html = client.get("/report/VREIT").get_data(as_text=True)
     assert 'id="portfolio-btn"' in html
     assert 'data-symbol="VREIT"' in html
+
+
+class TestPortfolioDispatchSafety:
+    """Duplicate, conflicting and failing portfolio dispatches."""
+
+    @pytest.fixture
+    def redis_double(self):
+        from tests.test_dedup import FakeRedis
+
+        return FakeRedis()
+
+    @pytest.fixture
+    def post(self, client, redis_double):
+        _set_elevated_user(client)
+        client.post("/api/holdings/TEL", json={"shares": 10, "avg_cost": 20.0})
+
+        def _post(side_effect=None):
+            with (
+                patch("ph_stocks_advisor.web.app._is_past_cutoff", return_value=True),
+                patch("ph_stocks_advisor.web.app.get_redis", return_value=redis_double),
+                patch("ph_stocks_advisor.web.tasks.analyse_stock") as task,
+            ):
+                task.s.return_value.apply_async.side_effect = side_effect
+                return client.post("/api/portfolio-analyse/TEL"), task
+
+        return _post
+
+    def test_second_click_joins_the_running_analysis(self, post):
+        first, _ = post()
+        second, task = post()
+        assert second.get_json()["status"] == "inflight"
+        assert second.get_json()["task_id"] == first.get_json()["portfolio_task_id"]
+        task.s.assert_not_called()
+
+    def test_base_run_of_another_user_is_not_overwritten(self, post, redis_double):
+        redis_double.set("analysis:inflight:TEL", "their-task")
+        resp, task = post()
+        assert resp.status_code == 409
+        task.s.assert_not_called()
+        assert redis_double.get("analysis:inflight:TEL") == "their-task"
+        redis_double.delete("analysis:inflight:TEL")
+        assert post()[0].status_code == 200  # own marker was not left behind
+
+    def test_dispatch_failure_releases_both_locks(self, post):
+        assert post(side_effect=ConnectionError("broker down"))[0].status_code == 503
+        assert post()[0].status_code == 200
+
+    def test_chained_base_run_does_not_claim_a_quota_slot(self, post):
+        _, task = post()
+        assert task.s.call_args.kwargs["quota_reserved"] is False
+
+
+@pytest.mark.parametrize(
+    "body", ["[]", "null", '{"shares": NaN, "avg_cost": 1}', '{"shares": 1, "avg_cost": Infinity}']
+)
+def test_unusable_holding_is_rejected(client, body):
+    _set_elevated_user(client)
+    resp = client.post("/api/holdings/TEL", data=body, content_type="application/json")
+    assert resp.status_code == 400
+
+
+def test_portfolio_task_refuses_to_invent_a_price(tmp_path):
+    """Falling back to the average cost would report a made-up 0% P/L."""
+    from ph_stocks_advisor.web.tasks import portfolio_analyse_stock
+
+    with (
+        patch("ph_stocks_advisor.infra.config.get_repository"),
+        patch("ph_stocks_advisor.infra.config.get_redis"),
+        patch("ph_stocks_advisor.infra.config.get_agent_llm") as llm,
+        patch("ph_stocks_advisor.data.services.price.fetch_stock_price", side_effect=ConnectionError),
+    ):
+        result = portfolio_analyse_stock.run(None, symbol="TEL", user_id="u", shares=1, avg_cost=1.0, base_report_id=1)
+    assert "price of TEL is unavailable" in result["error"]
+    llm.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("now", "open_for_analysis"),
+    [("2026-07-04T10:00+08:00", True), ("2026-07-03T10:00+08:00", False), ("2026-07-03T15:00+08:00", True)],
+)
+def test_weekends_count_as_after_the_close(now, open_for_analysis):
+    from ph_stocks_advisor.web import app as app_mod
+
+    with patch.object(app_mod, "datetime") as clock:
+        clock.now.return_value = datetime.fromisoformat(now)
+        assert app_mod._is_past_cutoff() is open_for_analysis
+
+
+def test_portfolio_run_whose_base_failed_reports_a_final_state():
+    """Celery calls a task that never starts "pending" forever, so the page would never stop polling."""
+    from ph_stocks_advisor.web import tasks
+
+    with patch.object(tasks, "celery_app") as celery, patch("ph_stocks_advisor.infra.config.get_redis"):
+        tasks.clear_portfolio_inflight_on_error.run(None, None, None, user_id="u", symbol="TEL", task_id="p-1")
+    task_id, result, state = celery.backend.store_result.call_args.args
+    assert (task_id, state, result["symbol"]) == ("p-1", "SUCCESS", "TEL")
+    assert "base analysis failed" in result["error"]

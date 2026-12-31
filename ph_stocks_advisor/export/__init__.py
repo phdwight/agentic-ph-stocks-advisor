@@ -4,7 +4,7 @@ Export package — pluggable report-output formatters.
 Subpackage layout::
 
     export/
-    ├── formatter.py   # OutputFormatter ABC, parse_sections(), export_cli()
+    ├── formatter.py   # OutputFormatter ABC, inspect_report_sections(), export_cli()
     ├── pdf.py         # PdfFormatter  (fpdf2)
     └── html.py        # HtmlFormatter (pure-Python)
 
@@ -12,7 +12,8 @@ Subpackage layout::
 
 1. Create a new module with a class that subclasses ``OutputFormatter``.
 2. Register it in :data:`FORMATTER_REGISTRY` below.
-3. Add a ``--<fmt>`` flag in ``main.py`` and a CLI entry in ``pyproject.toml``.
+3. Optionally add a standalone CLI entry in ``pyproject.toml`` (``main.py``
+   derives its ``--<fmt>`` flags from the registry).
 """
 
 from __future__ import annotations

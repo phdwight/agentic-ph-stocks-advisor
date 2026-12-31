@@ -16,6 +16,20 @@ from pydantic import BaseModel, Field
 # ---------------------------------------------------------------------------
 
 
+def round_price(value: float) -> float:
+    """Round a peso price without destroying sub-peso quotes.
+
+    PSE tick sizes go down to ₱0.0001, so a stock at ₱0.0046 rounded to two
+    decimals becomes ₱0.00.
+    """
+    return round(float(value), 2 if abs(value) >= 1 else 4)
+
+
+def format_price(value: float) -> str:
+    """Render a price with two decimals, or four below ₱1."""
+    return f"{value:.2f}" if abs(value) >= 1 else f"{value:.4f}"
+
+
 def normalize_symbol(symbol: str | None) -> str:
     """Normalize a PSE ticker symbol (trim, uppercase, strip ``.PS`` suffix)."""
     return (symbol or "").strip().upper().removesuffix(".PS")
@@ -134,7 +148,7 @@ class DividendAnnouncement(BaseModel):
     """A single dividend announcement from PSE EDGE company page.
 
     Stores the key dates and rate that investors need to act on:
-    the ex-dividend date (last day to buy to receive the dividend),
+    the ex-dividend date (buy before this date to receive the dividend),
     the dividend rate per share, and the payment date.
     """
 
@@ -150,7 +164,7 @@ class DividendAnnouncement(BaseModel):
         description="Dividend amount per share, e.g. 'Php0.62'.",
     )
     ex_date: str = Field(
-        description="Ex-dividend date — last trading day to buy and still receive the dividend.",
+        description="Ex-dividend date — first day trading without the dividend; buy before it to receive the dividend.",
     )
     record_date: str = Field(
         default="",

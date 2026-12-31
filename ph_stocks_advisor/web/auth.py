@@ -15,6 +15,7 @@ Dependency Inversion: depends on the Settings abstraction from
 
 from __future__ import annotations
 
+import hmac
 import logging
 import uuid
 from collections.abc import Callable
@@ -58,16 +59,45 @@ def _safe_redirect_url(url: str | None, fallback: str | None = None) -> str:
     Prevents open-redirect attacks (CWE-601) by rejecting any URL that
     contains a network location (``netloc``) or uses a non-HTTP scheme.
     """
-    if url:
+    if url and url.startswith("/") and url.isprintable():
         parsed = urlparse(url)
-        # Allow only relative paths (no scheme/netloc) or same-origin.
-        if not parsed.netloc and not parsed.scheme:
+        # Browsers treat "\\" like "/", so "/\\evil.com" and "///evil.com"
+        # would leave the site although urlparse reports no netloc.
+        if not parsed.netloc and not parsed.scheme and url[1:2] not in ("/", "\\"):
             return url
-        # Also accept paths that start with "/" but urlparse may put
-        # the host in ``path`` for scheme-relative URLs like //evil.com.
-        if parsed.netloc:
-            return fallback or url_for("index")
     return fallback or url_for("index")
+
+
+def _own_path(url: str | None) -> str | None:
+    """Reduce an absolute URL on this host (e.g. the referrer) to its path and query."""
+    parsed = urlparse(url or "")
+    if not parsed.netloc or parsed.netloc != request.host:
+        return None
+    return f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
+
+
+def _state_matches(session_key: str) -> bool:
+    """Validate the OAuth ``state`` parameter, consuming the expected value.
+
+    A session that never started a sign-in has no expected state; that must
+    fail too, or a forged callback without ``state`` would sign the visitor in
+    to an account of the attacker's choosing (login CSRF).
+    """
+    expected = session.pop(session_key, None)
+    received = request.args.get("state")
+    return bool(expected and received) and hmac.compare_digest(str(expected).encode(), str(received).encode())
+
+
+def _render_login(**context: Any) -> str:
+    """Render the login page with every configured sign-in option."""
+    settings = get_settings()
+    return render_template(
+        "login.html",
+        entra_enabled=settings.entra_enabled,
+        google_enabled=settings.google_enabled,
+        passkey_enabled=settings.passkey_enabled,
+        **context,
+    )
 
 
 # Microsoft OIDC scopes — User.Read gives us the signed-in user's profile.
@@ -208,13 +238,7 @@ def login():
     login_prompt = session.get("login_prompt") if is_optimistic_preflight else session.pop("login_prompt", None)
     if not login_prompt and (getattr(g, "_session_revoked", False) or request.args.get("revoked") == "1"):
         login_prompt = SESSION_REVOKED_MESSAGE
-    return render_template(
-        "login.html",
-        entra_enabled=settings.entra_enabled,
-        google_enabled=settings.google_enabled,
-        passkey_enabled=settings.passkey_enabled,
-        login_prompt=login_prompt,
-    )
+    return _render_login(login_prompt=login_prompt)
 
 
 @auth_bp.route("/signin")
@@ -240,7 +264,7 @@ def callback():
     settings = get_settings()
 
     # Validate the state parameter to prevent CSRF.
-    if request.args.get("state") != session.get("auth_state"):
+    if not _state_matches("auth_state"):
         logger.warning("State mismatch in auth callback.")
         return redirect(url_for("auth.login"))
 
@@ -250,21 +274,21 @@ def callback():
             request.args.get("error"),
             request.args.get("error_description"),
         )
-        return render_template(
-            "login.html",
-            error=request.args.get("error_description", "Authentication failed."),
-        )
+        return _render_login(error=request.args.get("error_description", "Authentication failed."))
 
     if "code" not in request.args:
         return redirect(url_for("auth.login"))
 
-    cache = _get_token_cache()
-    msal_app = _build_msal_app(cache=cache)
-    result = msal_app.acquire_token_by_authorization_code(
-        code=request.args["code"],
-        scopes=_SCOPES,
-        redirect_uri=request.url_root.rstrip("/") + settings.entra_redirect_path,
-    )
+    try:
+        msal_app = _build_msal_app(cache=_get_token_cache())
+        result = msal_app.acquire_token_by_authorization_code(
+            code=request.args["code"],
+            scopes=_SCOPES,
+            redirect_uri=request.url_root.rstrip("/") + settings.entra_redirect_path,
+        )
+    except http_requests.RequestException as exc:
+        logger.error("Microsoft sign-in request failed: %s", exc)
+        return _render_login(error="Could not reach Microsoft to finish signing in. Please try again.")
 
     if "error" in result:
         logger.error(
@@ -272,10 +296,7 @@ def callback():
             result.get("error"),
             result.get("error_description"),
         )
-        return render_template(
-            "login.html",
-            error=result.get("error_description", "Could not acquire token."),
-        )
+        return _render_login(error=result.get("error_description", "Could not acquire token."))
 
     # Store only the minimal user claims from the ID token.
     # We do NOT persist the MSAL token cache — it is large and would
@@ -354,18 +375,13 @@ def google_callback():
     settings = get_settings()
 
     # CSRF check.
-    if request.args.get("state") != session.get("google_state"):
+    if not _state_matches("google_state"):
         logger.warning("State mismatch in Google auth callback.")
         return redirect(url_for("auth.login"))
 
     if "error" in request.args:
         logger.error("Google auth error: %s", request.args.get("error"))
-        return render_template(
-            "login.html",
-            error=request.args.get("error_description", "Google authentication failed."),
-            entra_enabled=settings.entra_enabled,
-            google_enabled=settings.google_enabled,
-        )
+        return _render_login(error=request.args.get("error_description", "Google authentication failed."))
 
     code = request.args.get("code")
     if not code:
@@ -373,48 +389,38 @@ def google_callback():
 
     redirect_uri = request.url_root.rstrip("/") + settings.google_redirect_path
 
-    # Exchange authorization code for tokens.
-    token_resp = http_requests.post(
-        _GOOGLE_TOKEN_URL,
-        data={
-            "code": code,
-            "client_id": settings.google_client_id,
-            "client_secret": settings.google_client_secret,
-            "redirect_uri": redirect_uri,
-            "grant_type": "authorization_code",
-        },
-        timeout=10,
-    )
-
-    if token_resp.status_code != 200:
-        logger.error("Google token exchange failed: %s", token_resp.text)
-        return render_template(
-            "login.html",
-            error="Could not exchange Google authorization code.",
-            entra_enabled=settings.entra_enabled,
-            google_enabled=settings.google_enabled,
+    try:
+        # Exchange authorization code for tokens.
+        token_resp = http_requests.post(
+            _GOOGLE_TOKEN_URL,
+            data={
+                "code": code,
+                "client_id": settings.google_client_id,
+                "client_secret": settings.google_client_secret,
+                "redirect_uri": redirect_uri,
+                "grant_type": "authorization_code",
+            },
+            timeout=10,
         )
+        if token_resp.status_code != 200:
+            logger.error("Google token exchange failed: %s", token_resp.text)
+            return _render_login(error="Could not exchange Google authorization code.")
+        access_token = token_resp.json().get("access_token")
 
-    tokens = token_resp.json()
-    access_token = tokens.get("access_token")
-
-    # Fetch user profile from Google.
-    userinfo_resp = http_requests.get(
-        _GOOGLE_USERINFO_URL,
-        headers={"Authorization": f"Bearer {access_token}"},
-        timeout=10,
-    )
-
-    if userinfo_resp.status_code != 200:
-        logger.error("Google userinfo request failed: %s", userinfo_resp.text)
-        return render_template(
-            "login.html",
-            error="Could not retrieve Google user profile.",
-            entra_enabled=settings.entra_enabled,
-            google_enabled=settings.google_enabled,
+        # Fetch user profile from Google.
+        userinfo_resp = http_requests.get(
+            _GOOGLE_USERINFO_URL,
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=10,
         )
+        if userinfo_resp.status_code != 200:
+            logger.error("Google userinfo request failed: %s", userinfo_resp.text)
+            return _render_login(error="Could not retrieve Google user profile.")
+        userinfo = userinfo_resp.json()
+    except (http_requests.RequestException, ValueError) as exc:
+        logger.error("Google sign-in request failed: %s", exc)
+        return _render_login(error="Could not reach Google to finish signing in. Please try again.")
 
-    userinfo = userinfo_resp.json()
     user_dict: dict[str, Any] = {
         "name": userinfo.get("name", ""),
         "email": userinfo.get("email", ""),
@@ -469,7 +475,7 @@ def switch_type():
 
     current = session.get("dev_user_type", 0)
     session["dev_user_type"] = 0 if current == 1 else 1
-    return redirect(_safe_redirect_url(request.referrer))
+    return redirect(_safe_redirect_url(_own_path(request.referrer)))
 
 
 # ---------------------------------------------------------------------------

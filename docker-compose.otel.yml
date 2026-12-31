@@ -2,7 +2,7 @@
 #
 # Adds an OTLP collector + Jaeger (traces) + Prometheus (metrics) +
 # Grafana (dashboards) to the stack and wires the application services
-# (web, worker, mcp, advisor) to export telemetry via OTLP/HTTP.
+# (web, worker, mcp) to export telemetry via OTLP/HTTP.
 #
 # Usage (with the base dev stack):
 #   docker compose -f docker-compose.yml -f docker-compose.otel.yml up -d
@@ -12,18 +12,19 @@
 #
 # Bootstrapping in-app instrumentation:
 #   The app entrypoints are wrapped with `opentelemetry-instrument`, which
-#   auto-instruments Flask, Celery, requests/httpx, psycopg, and redis.
-#   The required packages are pulled in at container start via
-#   OTEL_BOOTSTRAP=1 (see the small inline shim below). For permanent /
-#   production use, bake the OTel packages into the image instead by adding
-#   them to pyproject.toml / requirements.txt:
+#   auto-instruments Flask, Celery, requests/httpx, psycopg2, and redis.
+#   The required packages are pip-installed into the app's venv every time a
+#   container is created, which needs outbound access to PyPI. The image's
+#   own venv has no pip, so the system pip installs into it. Set
+#   OTEL_BOOTSTRAP=0 to skip this once the packages are baked into the image
+#   by adding them to pyproject.toml / requirements.txt:
 #
 #     opentelemetry-distro[otlp]
 #     opentelemetry-instrumentation-flask
 #     opentelemetry-instrumentation-celery
 #     opentelemetry-instrumentation-requests
 #     opentelemetry-instrumentation-httpx
-#     opentelemetry-instrumentation-psycopg
+#     opentelemetry-instrumentation-psycopg2
 #     opentelemetry-instrumentation-redis
 #     opentelemetry-instrumentation-logging
 #
@@ -45,14 +46,6 @@ x-otel-env: &otel-env
   OTEL_PYTHON_LOG_CORRELATION: "true"
   OTEL_PYTHON_LOG_LEVEL: info
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${OTEL_ENV:-dev}
-
-x-otel-bootstrap: &otel-bootstrap
-  # Tiny shim that installs OTel instrumentation packages on first boot
-  # (idempotent — pip will skip already-installed packages) and then
-  # execs the original entrypoint via `opentelemetry-instrument`.
-  #
-  # NOTE: For production, bake these packages into the image instead.
-  OTEL_BOOTSTRAP: "1"
 
 services:
   # ── OpenTelemetry Collector (OTLP gateway) ─────────────────────────────────
@@ -122,11 +115,11 @@ services:
     command:
       - |
         if [ "${OTEL_BOOTSTRAP:-1}" = "1" ]; then
-          pip install --quiet --no-cache-dir 'opentelemetry-distro[otlp]' \
+          pip --python /opt/venv/bin/python install --quiet --no-cache-dir 'opentelemetry-distro[otlp]' \
             opentelemetry-instrumentation-flask \
             opentelemetry-instrumentation-requests \
             opentelemetry-instrumentation-httpx \
-            opentelemetry-instrumentation-psycopg \
+            opentelemetry-instrumentation-psycopg2 \
             opentelemetry-instrumentation-redis \
             opentelemetry-instrumentation-logging || true
         fi
@@ -143,11 +136,11 @@ services:
     command:
       - |
         if [ "${OTEL_BOOTSTRAP:-1}" = "1" ]; then
-          pip install --quiet --no-cache-dir 'opentelemetry-distro[otlp]' \
+          pip --python /opt/venv/bin/python install --quiet --no-cache-dir 'opentelemetry-distro[otlp]' \
             opentelemetry-instrumentation-celery \
             opentelemetry-instrumentation-requests \
             opentelemetry-instrumentation-httpx \
-            opentelemetry-instrumentation-psycopg \
+            opentelemetry-instrumentation-psycopg2 \
             opentelemetry-instrumentation-redis \
             opentelemetry-instrumentation-logging || true
         fi
@@ -165,20 +158,12 @@ services:
     command:
       - |
         if [ "${OTEL_BOOTSTRAP:-1}" = "1" ]; then
-          pip install --quiet --no-cache-dir 'opentelemetry-distro[otlp]' \
+          pip --python /opt/venv/bin/python install --quiet --no-cache-dir 'opentelemetry-distro[otlp]' \
             opentelemetry-instrumentation-requests \
             opentelemetry-instrumentation-httpx \
             opentelemetry-instrumentation-logging || true
         fi
         exec opentelemetry-instrument ph-advisor-mcp
-    depends_on:
-      otel-collector:
-        condition: service_started
-
-  advisor:
-    environment:
-      <<: *otel-env
-      OTEL_SERVICE_NAME: ph-advisor-cli
     depends_on:
       otel-collector:
         condition: service_started

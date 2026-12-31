@@ -7,8 +7,13 @@
 //   3. Log Analytics Workspace
 //   4. Azure Container Apps Environment
 //   5. Container App: redis (Redis 7 Alpine — fast, no managed-service wait)
-//   6. Container App: web (Flask)
-//   7. Container App: worker (Celery)
+//   6. Container App: mcp (PSE data tools, internal only)
+//   7. Container App: web (Flask)
+//   8. Container App: worker (Celery)
+//
+// Apps 6-8 run the image from the registry in step 1, so they can only be
+// created once it has been pushed. deploy.sh therefore deploys twice: first
+// with deployApps=false, then — after the push — with deployApps=true.
 //
 // NOTE: Redis runs as a Container App instead of Azure Cache for Redis
 // because the managed service takes 20-40 min to provision.
@@ -33,15 +38,26 @@ param pgAdminUser string = 'phadmin'
 @description('PostgreSQL administrator password.')
 param pgAdminPassword string
 
+@description('Create the web, worker and mcp apps. Set to false until the image exists in the registry.')
+param deployApps bool = true
+
+@description('Default LLM provider.')
+@allowed(['openai', 'anthropic'])
+param llmProvider string = 'openai'
+
 @secure()
-@description('OpenAI API key.')
-param openaiApiKey string
+@description('OpenAI API key (required when any agent runs on OpenAI).')
+param openaiApiKey string = ''
+
+@secure()
+@description('Anthropic API key (required when any agent runs on Anthropic).')
+param anthropicApiKey string = ''
 
 @secure()
 @description('Tavily API key (optional — leave empty to skip web search).')
 param tavilyApiKey string = ''
 
-@description('OpenAI model name.')
+@description('OpenAI model for the large tier (legacy OPENAI_MODEL variable).')
 param openaiModel string = 'gpt-4o-mini'
 
 @secure()
@@ -70,8 +86,8 @@ param entraClientSecret string = ''
 param entraTenantId string = 'common'
 
 @secure()
-@description('Flask session encryption secret key.')
-param flaskSecretKey string = 'ph-stocks-advisor-change-me-in-production'
+@description('Flask session signing key. Use a long random value.')
+param flaskSecretKey string
 
 @secure()
 @description('Optional dedicated key for encrypting customer BYOK API keys (falls back to flaskSecretKey when empty).')
@@ -85,9 +101,21 @@ param googleClientId string = ''
 @description('Google OAuth2 client secret.')
 param googleClientSecret string = ''
 
+@description('WebAuthn relying-party ID — the domain passkeys bind to (optional — leave empty to disable passkeys).')
+param webauthnRpId string = ''
+
+@description('Exact https origin that passkeys are verified against, e.g. https://stocks.example.com.')
+param webauthnOrigin string = ''
+
 @secure()
-@description('Secret key for the SQLAdmin session middleware.')
-param adminSecretKey string = 'sqladmin-change-me-in-production'
+@description('ZeptoMail API key (optional — without it emails are only logged).')
+param zeptomailApiKey string = ''
+
+@description('Verified sender address for ZeptoMail.')
+param emailFromAddress string = ''
+
+@description('Public base URL used in email links (defaults to webauthnOrigin, then the web app URL).')
+param appBaseUrl string = ''
 
 @description('PostgreSQL SKU name. Use Standard_B1ms (Burstable) for low traffic, Standard_D2ds_v5 (GeneralPurpose) for high traffic.')
 param pgSkuName string = 'Standard_B1ms'
@@ -114,6 +142,12 @@ param workerCpu string = '0.25'
 
 @description('Worker container memory. 0.5Gi hobby, 1Gi small, 2Gi high traffic.')
 param workerMemory string = '0.5Gi'
+
+@description('MCP data-server container CPU cores. 0.25 hobby, 0.5 small, 1 high traffic.')
+param mcpCpu string = '0.25'
+
+@description('MCP data-server container memory. 0.5Gi hobby, 1Gi small, 2Gi high traffic.')
+param mcpMemory string = '0.5Gi'
 
 @description('Redis container CPU cores. 0.25 hobby/small, 0.5 high traffic.')
 param redisCpu string = '0.25'
@@ -278,22 +312,31 @@ resource redisApp 'Microsoft.App/containerApps@2023-05-01' = {
 
 // ── Shared environment variables (mirroring docker-compose) ─────────────────
 
-// Redis URL uses the short app name (not FQDN) for internal TCP connectivity
-var redisInternalUrl = 'redis://phstocks-redis:6379/0'
+// Internal apps are reached by their short app name (not FQDN)
+var redisInternalUrl = 'redis://${appName}-redis:6379/0'
+var mcpInternalUrl = 'http://${appName}-mcp/mcp/'
+var webAppOrigin = 'https://${appName}-web.${containerAppEnv.properties.defaultDomain}'
+var publicBaseUrl = !empty(appBaseUrl) ? appBaseUrl : (!empty(webauthnOrigin) ? webauthnOrigin : webAppOrigin)
+
+// The MCP server runs every external data and web-search call.
+var mcpEnv = [
+  { name: 'MCP_HOST', value: '0.0.0.0' }
+  { name: 'MCP_PORT', value: '8000' }
+  { name: 'TAVILY_API_KEY', secretRef: 'tavily-api-key' }
+  { name: 'HTTP_TIMEOUT', value: '15' }
+  { name: 'TIMEZONE', value: 'Asia/Manila' }
+]
 
 var sharedEnv = [
+  { name: 'LLM_PROVIDER', value: llmProvider }
   { name: 'OPENAI_API_KEY', secretRef: 'openai-api-key' }
+  { name: 'ANTHROPIC_API_KEY', secretRef: 'anthropic-api-key' }
   { name: 'OPENAI_MODEL', value: openaiModel }
-  { name: 'OPENAI_TEMPERATURE', value: '0.0' }
+  { name: 'MCP_SERVER_URL', value: mcpInternalUrl }
   { name: 'TAVILY_API_KEY', secretRef: 'tavily-api-key' }
-  { name: 'TAVILY_MAX_RESULTS', value: '5' }
-  { name: 'TAVILY_SEARCH_DEPTH', value: 'basic' }
   { name: 'DB_BACKEND', value: 'postgres' }
   { name: 'POSTGRES_DSN', secretRef: 'postgres-dsn' }
   { name: 'REDIS_URL', secretRef: 'redis-url' }
-  { name: 'DRAGONFI_BASE_URL', value: 'https://api.dragonfi.ph/api/v2' }
-  { name: 'PSE_EDGE_BASE_URL', value: 'https://edge.pse.com.ph' }
-  { name: 'TRADINGVIEW_SCANNER_URL', value: 'https://scanner.tradingview.com/philippines/scan' }
   { name: 'HTTP_TIMEOUT', value: '15' }
   { name: 'TIMEZONE', value: 'Asia/Manila' }
   { name: 'OUTPUT_DIR', value: '/app/output' }
@@ -311,8 +354,13 @@ var sharedEnv = [
   { name: 'GOOGLE_CLIENT_ID', secretRef: 'google-client-id' }
   { name: 'GOOGLE_CLIENT_SECRET', secretRef: 'google-client-secret' }
   { name: 'GOOGLE_REDIRECT_PATH', value: '/auth/google/callback' }
+  { name: 'WEBAUTHN_RP_ID', value: webauthnRpId }
+  { name: 'WEBAUTHN_ORIGIN', value: webauthnOrigin }
+  { name: 'ZEPTOMAIL_API_KEY', secretRef: 'zeptomail-api-key' }
+  { name: 'EMAIL_FROM_ADDRESS', value: emailFromAddress }
+  { name: 'APP_BASE_URL', value: publicBaseUrl }
   // Gunicorn tuning — custom gevent worker skips SSL monkey-patching
-  // to avoid infinite recursion on Python 3.12 + OpenSSL ≥ 3.5
+  // to avoid infinite recursion on Python 3.12+ with OpenSSL ≥ 3.5
   { name: 'WEB_WORKERS', value: webWorkers }
   { name: 'WEB_WORKER_CLASS', value: 'ph_stocks_advisor.web.worker.GeventWorkerNoSSL' }
   { name: 'WEB_WORKER_CONNECTIONS', value: '1000' }
@@ -324,7 +372,9 @@ var sharedEnv = [
 ]
 
 var secrets = [
-  { name: 'openai-api-key', value: openaiApiKey }
+  { name: 'openai-api-key', value: empty(openaiApiKey) ? 'NOTSET' : openaiApiKey }
+  { name: 'anthropic-api-key', value: empty(anthropicApiKey) ? 'NOTSET' : anthropicApiKey }
+  { name: 'zeptomail-api-key', value: empty(zeptomailApiKey) ? 'NOTSET' : zeptomailApiKey }
   { name: 'tavily-api-key', value: empty(tavilyApiKey) ? 'NOTSET' : tavilyApiKey }
   { name: 'postgres-dsn', value: 'postgresql://${pgAdminUser}:${pgAdminPassword}@${pgServer.properties.fullyQualifiedDomainName}:5432/${pgDatabaseName}?sslmode=require' }
   { name: 'redis-url', value: redisInternalUrl }
@@ -339,6 +389,11 @@ var secrets = [
   { name: 'acr-password', value: acr.listCredentials().passwords[0].value }
 ]
 
+var mcpSecrets = [
+  { name: 'tavily-api-key', value: empty(tavilyApiKey) ? 'NOTSET' : tavilyApiKey }
+  { name: 'acr-password', value: acr.listCredentials().passwords[0].value }
+]
+
 var registries = [
   {
     server: acr.properties.loginServer
@@ -348,11 +403,50 @@ var registries = [
 ]
 
 var imageName = '${acr.properties.loginServer}/ph-stocks-advisor:${imageTag}'
-var adminImageName = '${acr.properties.loginServer}/ph-stocks-advisor-admin:${imageTag}'
+
+// ── Container App: mcp ──────────────────────────────────────────────────────
+// Internal only: the worker and web apps are its only clients, and it has no
+// authentication of its own.
+
+resource mcpApp 'Microsoft.App/containerApps@2023-05-01' = if (deployApps) {
+  name: '${appName}-mcp'
+  location: location
+  properties: {
+    managedEnvironmentId: containerAppEnv.id
+    configuration: {
+      ingress: {
+        external: false
+        targetPort: 8000
+        transport: 'auto'
+        allowInsecure: true // plain HTTP inside the environment
+      }
+      registries: registries
+      secrets: mcpSecrets
+    }
+    template: {
+      containers: [
+        {
+          name: 'mcp'
+          image: imageName
+          command: ['ph-advisor-mcp']
+          resources: {
+            cpu: json(mcpCpu)
+            memory: mcpMemory
+          }
+          env: mcpEnv
+        }
+      ]
+      scale: {
+        minReplicas: 1
+        maxReplicas: 1
+      }
+    }
+  }
+}
 
 // ── Container App: web ──────────────────────────────────────────────────────
 
-resource webApp 'Microsoft.App/containerApps@2023-05-01' = {
+resource webApp 'Microsoft.App/containerApps@2023-05-01' = if (deployApps) {
   name: '${appName}-web'
   location: location
   properties: {
@@ -427,7 +521,7 @@ resource webApp 'Microsoft.App/containerApps@2023-05-01' = {
 
 // ── Container App: worker ───────────────────────────────────────────────────
 
-resource workerApp 'Microsoft.App/containerApps@2023-05-01' = {
+resource workerApp 'Microsoft.App/containerApps@2023-05-01' = if (deployApps) {
   name: '${appName}-worker'
   location: location
   properties: {
@@ -451,52 +545,10 @@ resource workerApp 'Microsoft.App/containerApps@2023-05-01' = {
         }
       ]
       scale: {
-        minReplicas: 0
+        // Nothing scales on queue depth, so at zero replicas queued analyses
+        // would never start.
+        minReplicas: 1
         maxReplicas: workerMaxReplicas
-      }
-    }
-  }
-}
-
-// ── Container App: admin (SQLAdmin panel) ───────────────────────────────────
-
-resource adminApp 'Microsoft.App/containerApps@2023-05-01' = {
-  name: '${appName}-admin'
-  location: location
-  properties: {
-    managedEnvironmentId: containerAppEnv.id
-    configuration: {
-      ingress: {
-        external: false
-        targetPort: 8085
-        transport: 'auto'
-        allowInsecure: false
-      }
-      registries: registries
-      secrets: [
-        { name: 'postgres-dsn', value: 'postgresql://${pgAdminUser}:${pgAdminPassword}@${pgServer.properties.fullyQualifiedDomainName}:5432/${pgDatabaseName}?sslmode=require' }
-        { name: 'admin-secret-key', value: adminSecretKey }
-        { name: 'acr-password', value: acr.listCredentials().passwords[0].value }
-      ]
-    }
-    template: {
-      containers: [
-        {
-          name: 'admin'
-          image: adminImageName
-          resources: {
-            cpu: json('0.25')
-            memory: '0.5Gi'
-          }
-          env: [
-            { name: 'DATABASE_URL', secretRef: 'postgres-dsn' }
-            { name: 'ADMIN_SECRET_KEY', secretRef: 'admin-secret-key' }
-          ]
-        }
-      ]
-      scale: {
-        minReplicas: 0
-        maxReplicas: 1
       }
     }
   }
@@ -506,7 +558,6 @@ resource adminApp 'Microsoft.App/containerApps@2023-05-01' = {
 
 output acrLoginServer string = acr.properties.loginServer
 output acrName string = acr.name
-output webAppUrl string = 'https://${webApp.properties.configuration.ingress.fqdn}'
-output adminAppUrl string = 'https://${adminApp.properties.configuration.ingress.fqdn}'
+output webAppUrl string = webAppOrigin
 output pgServerFqdn string = pgServer.properties.fullyQualifiedDomainName
 output redisInternalFqdn string = redisApp.properties.configuration.ingress.fqdn

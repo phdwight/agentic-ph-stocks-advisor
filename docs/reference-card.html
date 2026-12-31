@@ -325,7 +325,6 @@
       one analysis traced end to end.</p>
     </div>
     <div class="versionblock">
-      <div class="v"><span>v</span>2.1.13</div>
       <p>Tag-driven: app == git tag == image tag on every merge;
       <code>pyproject.toml</code> is the floor.<br>
       Live at phstockadvisor.sakayandgo.com,<br>published to <code>ghcr.io/phdwight/agentic-ph-stocks-advisor</code>.</p>
@@ -343,8 +342,9 @@
   <section id="s1">
     <div class="sechead"><span class="n">01</span><h2>Architecture &amp; layering</h2></div>
     <p class="lede">Five processes, one direction of dependency. The web app never analyses;
-    the worker never renders; every byte of market data crosses the <b>MCP server</b> — there is
-    no in-process fallback. ★ marks the freshness invariant the caching design exists to protect.</p>
+    the worker never renders; every byte of market data the agents use crosses the <b>MCP server</b> —
+    there is no in-process fallback. (Only the live price on the report page and in the portfolio
+    task is fetched in-process.) ★ marks the freshness invariant the caching design exists to protect.</p>
 
     <figure class="flowfig">
       <div class="flowscroll">
@@ -376,7 +376,7 @@
           <div class="farrow"><span class="lbl">fetch · fallback</span><span class="shaft"></span></div>
           <div class="fnode edge">
             <div class="name">Sources</div>
-            <div class="role">dragonfi · edge · tv</div>
+            <div class="role">dragonfi · edge · tv · bsp</div>
           </div>
         </div>
         <div class="hang">
@@ -409,7 +409,7 @@
           <p>Routes, passkey-first auth (emailed 6-digit code at sign-up, OAuth recovery), guest
           preview capped to the 5 most recently analysed tickers, per-user rate limit (5/day, atomic
           reserve/release), the same-ticker dedup claim, SSE progress, Celery dispatch, and PWA shell.</p>
-          <p class="no">Never: analysis logic, LLM calls, data fetching.</p>
+          <p class="no">Never: analysis logic or LLM calls; the only data it fetches is the report page's live price.</p>
         </div>
       </div>
       <div class="rung">
@@ -417,8 +417,9 @@
         <div class="desc">
           <p><code>build_graph()</code>: a validation gate, then a registry-driven fan-out to six
           specialists, fan-in to the consolidator. Each agent resolves its own LLM from
-          <code>AGENT_LLM_SPECS</code> (<code>[provider:]tier</code>) — adding an agent is one
-          registry row, not a graph rewrite.</p>
+          <code>AGENT_LLM_SPECS</code> (<code>[provider:]tier</code>) — the fan-out is built
+          from <code>AGENT_REGISTRY</code>, so a new agent needs no graph rewiring, but its state key,
+          fallback, sub-score and report section must be added too.</p>
           <div class="toolgrid" aria-label="Graph nodes">
             <span class="tool">validate</span>
             <span class="tool llm">price_agent</span><span class="tool llm">dividend_agent</span>
@@ -444,7 +445,7 @@
           <code>repository*.py</code> (reports, users, credentials) · <code>email.py</code>
           (Tala-styled report &amp; verification mail) · <code>trading_calendar.py</code> (the ★ rule) ·
           Langfuse tracing · logging.</p>
-          <p class="no">Config is read here and only here — modules receive values, never the environment.</p>
+          <p class="no">Application settings are read here and only here; a few process-level knobs (Gunicorn, pool sizes, log level, MCP host/port/timeouts) are read where they are used.</p>
         </div>
       </div>
     </div>
@@ -453,7 +454,8 @@
   <!-- ============================ 02 ============================ -->
   <section id="s2">
     <div class="sechead"><span class="n">02</span><h2>Core class map</h2></div>
-    <p class="lede">Seven LLM-backed agents cover the analysis; three protocols cover persistence,
+    <p class="lede">Eight LLM-backed agents — six specialists, the
+    consolidator and the portfolio agent — cover the analysis; three protocols cover persistence,
     mail, and models. Concrete classes are wired in <code>infra/config.py</code> — nothing else
     knows which column of the swap table is live.</p>
 
@@ -503,7 +505,7 @@
         <div class="inner">
           <div class="cls">AbstractReportRepository</div>
           <ul>
-            <li>save / get_latest / get_by_id <span class="ret">→ <b>ReportRecord</b></span></li>
+            <li>save / get_latest_by_symbol / get_by_id <span class="ret">→ <b>ReportRecord</b></span></li>
             <li>save_user / get_user_by_email <span class="ret">→ <b>UserRecord</b></span></li>
             <li>add/list_webauthn_credentials <span class="ret">→ <b>credentials</b></span></li>
             <li>save_portfolio_report <span class="ret">→ <b>id</b></span></li>
@@ -522,20 +524,20 @@
             <li>build_verification_email(…) <span class="ret">→ <b>6-digit code</b></span></li>
           </ul>
         </div>
-        <div class="foot">Console (no key) <span class="proto">or</span> ZeptoMail · <b>no email failure of any kind may interrupt the flow</b> — logged, never raised past the seam</div>
+        <div class="foot">Console (no key) <span class="proto">or</span> ZeptoMail · senders raise <code>EmailSendError</code>: a failed report mail is logged and never interrupts the analysis, a failed code mail is reported to the user</div>
       </div>
 
       <div class="card">
         <div class="cardhead"><span class="chip warnchip">Boundary</span><span class="cardtag">web plumbing</span></div>
         <div class="inner">
-          <div class="cls">rate_limit · dedup · progress</div>
+          <div class="cls">rate_limit · runtime · progress</div>
           <ul>
             <li>rl_reserve / rl_release <span class="ret">→ <b>atomic, 5/day</b></span></li>
             <li>SET NX inflight claim <span class="ret">→ <b>one run per ticker</b></span></li>
             <li>publish_progress → SSE <span class="ret">→ <b>snapshot + stream</b></span></li>
           </ul>
         </div>
-        <div class="foot">all three live in Redis · a failed analysis releases its rate-limit slot so the user can retry</div>
+        <div class="foot">all three live in Redis · a failed analysis releases its rate-limit slot so the user can retry · runs on a customer's own key are deduplicated per user and provider</div>
       </div>
     </div>
 
@@ -557,9 +559,9 @@
       <div class="panelbox">
         <h3>Sign-in — passkey-first, verified email</h3>
         <div class="onion">
-          <div class="shell"><span class="who">login page</span><div class="what">email-first · decoy credentials make unknown emails indistinguishable</div></div>
+          <div class="shell"><span class="who">login page</span><div class="what">email-first · unknown addresses are guided to sign up, so registration is revealed (deliberate; one code per address per minute) · no usable passkey → single-use code, 1 min</div></div>
           <div class="shell indent1"><span class="who">register/send-code</span><div class="what">consent + emailed 6-digit code — HMAC-hashed in session, 10 min, 5 attempts, 60 s resend, newest 2 codes stay valid</div></div>
-          <div class="shell indent1"><span class="who">register/begin · complete</span><div class="what">WebAuthn ceremony — code checked before the exists-check, so begin answers uniformly</div></div>
+          <div class="shell indent1"><span class="who">register/begin · complete</span><div class="what">WebAuthn ceremony — code checked before the exists-check, so only the inbox owner learns the outcome</div></div>
           <div class="shell indent2 core"><span class="who">session user</span><div class="what">user_id is the email — reports, limits, and result mail all key on it</div></div>
         </div>
         <p style="font-size: 12.5px; color: var(--muted); margin: 14px 0 0;">Google / Microsoft OAuth
@@ -588,8 +590,7 @@
         <p style="font-size: 13.5px; margin: 0 0 10px;">Merge to <code>main</code> → tests →
         <b>Bump Version &amp; Tag</b> (app version == git tag == image tag) → multi-arch images to
         GHCR. Images rebuild <b>only when their inputs change</b>; deps are locked via pip-compiled
-        <code>requirements.txt</code> (CI resolves fresh from <code>pyproject</code> — the reason
-        <code>mcp&lt;2</code> and <code>redis&lt;6.5</code> ceilings exist).</p>
+        <code>requirements.txt</code> (CI resolves fresh from <code>pyproject</code>).</p>
         <p style="font-size: 13.5px; margin: 0;">Prod pulls <code>docker-compose.prod.yml</code>
         verbatim: same app image for web / worker / MCP, selected by entrypoint; cloudflared tunnel
         opt-in via the <code>tunnel</code> profile with its token in <code>.env</code>.</p>
@@ -601,9 +602,9 @@
   <section id="s3">
     <div class="sechead"><span class="n">03</span><h2>Configuration matrix</h2></div>
     <p class="lede">Everything is environment-sourced into one <code>Settings</code> object in
-    <code>infra/config.py</code>. Two variables change the shape of the system:
-    <code>DB_BACKEND</code> picks the storage column, and <code>WEBAUTHN_RP_ID</code> turns the
-    whole auth stack on. Empty-but-forwarded Compose vars are treated as unset.</p>
+    <code>infra/config.py</code>. A few variables change the shape of the system:
+    <code>DB_BACKEND</code> picks the storage column, and setting any of <code>WEBAUTHN_RP_ID</code>,
+    <code>GOOGLE_CLIENT_ID</code> or <code>ENTRA_CLIENT_ID</code> turns sign-in on. Empty-but-forwarded Compose vars are treated as unset.</p>
 
     <div class="cfgwrap">
       <table class="cfg">
@@ -611,23 +612,24 @@
         <tbody>
           <tr class="grp"><td colspan="3">LLM · provider-agnostic, per-agent</td></tr>
           <tr><td class="var">LLM_PROVIDER</td><td class="def">openai</td><td>Default provider; each agent may override via its spec</td></tr>
-          <tr><td class="var">OPENAI_API_KEY / ANTHROPIC_API_KEY</td><td class="def">unset</td><td>Fail-fast when the chosen provider's key is missing</td></tr>
-          <tr><td class="var">*_MODEL_LARGE / MEDIUM / SMALL</td><td class="def">gpt-4o · gpt-4o-mini / opus · sonnet · haiku</td><td>Three tiers per provider</td></tr>
+          <tr><td class="var">OPENAI_API_KEY / ANTHROPIC_API_KEY</td><td class="def">unset</td><td>An analysis fails with a clear error when the chosen provider's key is missing</td></tr>
+          <tr><td class="var">*_MODEL_LARGE / MEDIUM / SMALL</td><td class="def">gpt-4o · gpt-4o-mini / opus · sonnet · haiku</td><td>Three tiers per provider. Compose and Azure set the legacy <code>OPENAI_MODEL</code> to gpt-4o-mini, which lowers the OpenAI large tier</td></tr>
           <tr><td class="var">LLM_&lt;AGENT&gt;</td><td class="def">consolidator+portfolio large, specialists small</td><td>Per-agent <code>[provider:]tier</code> spec</td></tr>
 
           <tr class="grp"><td colspan="3">Data plane · protect the sources</td></tr>
           <tr><td class="var">MCP_SERVER_URL</td><td class="def">required</td><td>All fetching dispatches here — missing value is a hard error, not a fallback</td></tr>
-          <tr><td class="var">TAVILY_API_KEY</td><td class="def">unset</td><td>Web search for sentiment / controversy context</td></tr>
-          <tr><td class="var">DRAGONFI / PSE_EDGE / TRADINGVIEW _BASE_URL</td><td class="def">public endpoints</td><td>Upstream roots (DragonFi outage ≠ not-listed — Edge fallbacks)</td></tr>
+          <tr><td class="var">TAVILY_API_KEY</td><td class="def">unset</td><td>Web search for sentiment context. Used by the MCP server</td></tr>
+          <tr><td class="var">DRAGONFI_BASE_URL / PSE_EDGE_BASE_URL / BSP_BASE_URL / TRADINGVIEW_SCANNER_URL</td><td class="def">public endpoints</td><td>Upstream roots (DragonFi outage ≠ not-listed — Edge fallbacks)</td></tr>
 
           <tr class="grp"><td colspan="3">Storage · the one switch</td></tr>
           <tr><td class="var">DB_BACKEND</td><td class="def">sqlite</td><td>sqlite → single file; postgres → pooled <code>POSTGRES_DSN</code> (always postgres in Docker)</td></tr>
-          <tr><td class="var">REDIS_URL</td><td class="def">redis://localhost:6379/0</td><td>Queue, sessions, SSE, rate limit, dedup claims — one pool, bounded</td></tr>
+          <tr><td class="var">REDIS_URL</td><td class="def">redis://localhost:6379/0</td><td>Queue, sessions, SSE, rate limit, dedup claims — two bounded pools per process</td></tr>
 
-          <tr class="grp"><td colspan="3">Auth · off unless the RP ID is set</td></tr>
+          <tr class="grp"><td colspan="3">Auth · off unless a sign-in method is configured</td></tr>
           <tr><td class="var">WEBAUTHN_RP_ID / WEBAUTHN_ORIGIN</td><td class="def">unset / localhost:5180</td><td>Passkeys bind to this domain; origin verified server-side, never inferred</td></tr>
-          <tr><td class="var">GOOGLE_* / ENTRA_*</td><td class="def">unset</td><td>OAuth recovery sign-ins</td></tr>
-          <tr><td class="var">FLASK_SECRET_KEY</td><td class="def">change-me</td><td>Sessions, CSRF, verification-code HMAC, decoy credential HMAC</td></tr>
+          <tr><td class="var">GOOGLE_* / ENTRA_*</td><td class="def">unset</td><td>OAuth recovery sign-ins; either also works on its own</td></tr>
+          <tr><td class="var">FLASK_SECRET_KEY</td><td class="def">dev placeholder</td><td>Sessions, CSRF, emailed-code HMAC, fallback key for BYOK encryption. Startup fails if sign-in is on and this is a placeholder</td></tr>
+          <tr><td class="var">API_KEY_ENCRYPTION_KEY</td><td class="def">→ FLASK_SECRET_KEY</td><td>Encrypts customers' own LLM keys at rest</td></tr>
 
           <tr class="grp"><td colspan="3">Email · console unless the key is set</td></tr>
           <tr><td class="var">ZEPTOMAIL_API_KEY</td><td class="def">unset</td><td>Unset → log-only console sender; set → ZeptoMail. Sign-up codes need it in prod</td></tr>
@@ -637,8 +639,8 @@
           <tr class="grp"><td colspan="3">Verdict &amp; limits</td></tr>
           <tr><td class="var">SCORE_WEIGHT_*</td><td class="def">valuation .25 · others .15</td><td>Sub-score weights, normalised by their sum</td></tr>
           <tr><td class="var">BUY_SCORE_THRESHOLD</td><td class="def">60</td><td>Where the legacy binary verdict flips to BUY</td></tr>
-          <tr><td class="var">DAILY_ANALYSIS_LIMIT</td><td class="def">5</td><td>Fresh analyses per user per UTC day; cached and joined runs are free</td></tr>
-          <tr><td class="var">TIMEZONE</td><td class="def">Asia/Manila</td><td>The ★ rule's clock — trading days, 15:00 cutoff</td></tr>
+          <tr><td class="var">DAILY_ANALYSIS_LIMIT</td><td class="def">5</td><td>Analyses a Normal user can start per day (resets 15:00 PHT, weekends included); cached, joined and BYOK runs are free, failed runs are refunded</td></tr>
+          <tr><td class="var">TIMEZONE</td><td class="def">Asia/Manila</td><td>Timestamps shown on reports and exports. The ★ rule itself is fixed to PHT</td></tr>
         </tbody>
       </table>
     </div>
@@ -654,13 +656,11 @@
       <div class="gpstep">
         <div class="num">1</div>
         <div class="body">
-          <div class="call">POST /analyse <span class="at">· web/app.py</span></div>
+          <div class="call">POST /analyse <span class="at">· web/analysis_routes.py</span></div>
           <p class="note">Session user resolved (<code>user_id</code> = email). Guests (when auth is
           enabled) may only open cached hits among the 5 most recently analysed tickers — any older or
           unanalysed ticker returns <code>401 login_required</code> and redirects to <code>/auth/login</code>.
-          For signed-in users, a fresh run costs a rate-limit slot — reserved atomically,
-          <span class="halt">released if the run fails</span>. Market open, or a report newer than the
-          last 15:00 cutoff? Serve that instead — no task.</p>
+          Market open, or a report newer than the last 15:00 cutoff? Serve that instead — no task.</p>
         </div>
       </div>
       <div class="gpstep freeze">
@@ -669,7 +669,9 @@
           <div class="call">SET NX analysis:inflight:TEL <span class="at">· ★ one run per ticker</span></div>
           <p class="note">First requester claims the ticker with a pre-generated task id and queues
           <code>analyse_stock</code>. Anyone else asking for TEL in the meantime gets the <b>same</b>
-          task id and attaches to its SSE stream — snapshot first, then live events.</p>
+          task id and attaches to its SSE stream — snapshot first, then live events. Only the winner
+          spends a rate-limit slot — reserved atomically after the claim,
+          <span class="halt">released if the run fails</span>.</p>
         </div>
       </div>
       <div class="gpstep">
@@ -711,13 +713,15 @@
     </div>
 
     <div class="envelope">
-      <pre><span class="c">// the completion event — what the SSE stream (and the task result) carries</span>
+      <pre><span class="c">// the completion event on the SSE stream (the task result omits step, label and done)</span>
 {
   <span class="k">"step"</span>:      <span class="c">5</span>,               <span class="c">// Saving — the last of six progress phases</span>
+  <span class="k">"label"</span>:     <span class="c">"Saving report"</span>,
   <span class="k">"done"</span>:      <span class="c">true</span>,
   <span class="k">"symbol"</span>:    <span class="c">"TEL"</span>,
   <span class="k">"verdict"</span>:   <span class="c">"BUY"</span>,           <span class="c">// legacy binary — kept for compatibility</span>
   <span class="k">"score"</span>:     <span class="c">72</span>,              <span class="c">// 0–100; the five-band label drives the UI</span>
+  <span class="k">"warnings"</span>:  <span class="c">[]</span>,              <span class="c">// data gaps and other quality notes</span>
   <span class="k">"report_id"</span>: <span class="c">123</span>             <span class="c">// → /report-by-id/123 · /report/TEL</span>
 }</pre>
     </div>
