@@ -65,6 +65,10 @@ class SQLiteReportRepository(AbstractReportRepository):
                 conn = sqlite3.connect(self._db_path)
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
+        elif conn.in_transaction:
+            # A write that failed earlier on this thread never committed. Left
+            # open, it would hold the database's write lock against everyone.
+            conn.rollback()
         return conn
 
     def initialize(self) -> None:
@@ -187,8 +191,8 @@ class SQLiteReportRepository(AbstractReportRepository):
         conn.execute(
             """
             INSERT INTO users (oid, name, email, provider, user_type, created_at, last_login_at,
-                               disclaimer_version, disclaimer_accepted_at, tid)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               disclaimer_version, disclaimer_accepted_at, tid, email_verified)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(oid) DO UPDATE SET
                 name          = excluded.name,
                 email         = excluded.email,
@@ -198,7 +202,10 @@ class SQLiteReportRepository(AbstractReportRepository):
                 -- overwrite the record of what the user originally accepted.
                 disclaimer_version     = COALESCE(users.disclaimer_version, excluded.disclaimer_version),
                 disclaimer_accepted_at = COALESCE(users.disclaimer_accepted_at, excluded.disclaimer_accepted_at),
-                tid                    = COALESCE(users.tid, excluded.tid)
+                tid                    = COALESCE(users.tid, excluded.tid),
+                -- The provider's newest answer wins; a sign-in that carries
+                -- none (passkey, emailed code) leaves the stored one alone.
+                email_verified         = COALESCE(excluded.email_verified, users.email_verified)
             """,
             (
                 user.oid,
@@ -211,6 +218,7 @@ class SQLiteReportRepository(AbstractReportRepository):
                 user.disclaimer_version,
                 user.disclaimer_accepted_at.isoformat() if user.disclaimer_accepted_at else None,
                 tid_val,
+                None if user.email_verified is None else int(user.email_verified),
             ),
         )
         conn.commit()

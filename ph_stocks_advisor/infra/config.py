@@ -530,7 +530,11 @@ def get_repository(settings: Settings | None = None) -> AbstractReportRepository
         return _repository
 
     s = settings or get_settings()
-    if s.db_backend.lower() == "postgres":
+    backend = s.db_backend.strip().lower()
+    if backend not in ("sqlite", "postgres"):
+        # A typo ("postgresql") would otherwise write to a local SQLite file.
+        raise ValueError(f"DB_BACKEND must be 'sqlite' or 'postgres', not {s.db_backend!r}.")
+    if backend == "postgres":
         from ph_stocks_advisor.infra.repository_postgres import PostgresReportRepository
 
         repo = PostgresReportRepository(dsn=s.postgres_dsn)

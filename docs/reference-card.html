@@ -669,9 +669,9 @@
           <div class="call">SET NX analysis:inflight:TEL <span class="at">· ★ one run per ticker</span></div>
           <p class="note">First requester claims the ticker with a pre-generated task id and queues
           <code>analyse_stock</code>. Anyone else asking for TEL in the meantime gets the <b>same</b>
-          task id and attaches to its SSE stream — snapshot first, then live events. Only the winner
-          spends a rate-limit slot — reserved atomically after the claim,
-          <span class="halt">released if the run fails</span>.</p>
+          task id and attaches to its SSE stream — snapshot first, then live events. Only the requester
+          who starts the run spends a rate-limit slot — reserved atomically just before the claim,
+          <span class="halt">released if the run fails</span> or the claim is lost.</p>
         </div>
       </div>
       <div class="gpstep">

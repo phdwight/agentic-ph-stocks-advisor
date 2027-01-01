@@ -203,9 +203,7 @@
       </div>
       <div id="modal-error" class="modal-error" role="alert" style="display:none;"></div>
       <div class="modal-actions">
-        {% if user_holding %}
-        <button type="button" id="holding-delete-btn" class="btn btn-danger btn-sm">Remove</button>
-        {% endif %}
+        <button type="button" id="holding-delete-btn" class="btn btn-danger btn-sm"{% if not user_holding %} hidden{% endif %}>Remove</button>
         <button type="submit" id="holding-save-btn" class="btn btn-secondary btn-sm" data-action="save">Save</button>
         <button type="submit" id="holding-analyse-btn" class="btn btn-primary btn-sm" data-action="analyse"
           {% if portfolio_on_cooldown %}disabled title="Re-analysis available {{ next_cutoff_label }}"

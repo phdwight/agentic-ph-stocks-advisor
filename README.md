@@ -87,7 +87,7 @@ A detailed diagram of the LangGraph flow — including MCP tool calls and the pe
 
 ```bash
 cp .env.example .env      # set OPENAI_API_KEY (or ANTHROPIC_API_KEY if LLM_PROVIDER=anthropic)
-docker compose up --build -d web worker
+docker compose up --build -d
 open http://localhost:5180
 
 docker compose run --rm advisor TEL          # or a one-shot CLI analysis
@@ -102,7 +102,7 @@ docker compose down                          # stop (keeps the pgdata18 volume; 
 | **redis** | Redis 8 — Celery broker & result backend | internal |
 | **mcp** | MCP server — PSE data tools over Streamable HTTP | host 5184 → 8000 |
 | **adminer** | Adminer database UI (log in with the Postgres credentials; LAN only) | host 5181 → 8080 |
-| **advisor** | One-shot CLI analysis (optional) | — |
+| **advisor** | One-shot CLI analysis — not started by `up`; run it with `docker compose run` | — |
 
 Exported files (PDF / HTML) land in `./output` on the host via a bind mount.
 
@@ -117,7 +117,7 @@ MCP_PORT=5184 ph-advisor-mcp &               # the data server every analysis ne
 ph-advisor TEL
 ```
 
-The web UI additionally needs Redis and a worker: `celery -A ph_stocks_advisor.web.celery_app:celery_app worker`, then `ph-advisor-web`.
+The web UI additionally needs Redis and a worker: `celery -A ph_stocks_advisor.web.celery_app:celery_app worker --loglevel=info`, then `ph-advisor-web`.
 
 <details>
 <summary><b>Optional: OpenTelemetry observability stack</b></summary>
@@ -218,7 +218,7 @@ For the published GHCR images the version shown always equals the git tag and th
 
 Labels are deliberately framed for a **buy decision** — the app never assumes you already own the stock, so there are no "sell"/"hold" words. Colours follow the same semantics: **green = buy, red = avoid**. Tuning levers (env): `SCORE_WEIGHT_*` (normalised by their sum) and `BUY_SCORE_THRESHOLD` (default 60). Dimensions with no data are **excluded from the score** and disclosed in the report rather than guessed.
 
-**Persistence & visibility** — reports are saved after each analysis (SQLite by default, Postgres in Docker). Reports are **shared** — not tied to any user — while visibility depends on authentication state: each signed-in user sees the stocks they personally analysed (`user_symbols`) on the home page/sidebar and can open any saved report; unauthenticated guests (when auth is enabled) see and can open **only the 5 most recently analysed stocks** (`list_recent_symbols(limit=5)`), and searching or requesting any ticker outside the recent 5 prompts sign-in; anonymous local-dev users (auth disabled) see all reports. User profiles are upserted by `oid` into `users` on every sign-in.
+**Persistence & visibility** — reports are saved after each analysis (SQLite by default, Postgres in Docker). Reports are **shared** — not tied to any user — while visibility depends on authentication state: each signed-in user sees the stocks they personally analysed (`user_symbols`) on the home page/sidebar and can open any saved report; unauthenticated guests (when auth is enabled) see and can open **only the 5 most recently analysed stocks** (`list_recent_symbols(limit=5)`), and searching or requesting any ticker outside the recent 5 prompts sign-in; with auth disabled, every visitor is the shared `dev@localhost` user: the home page and sidebar list the stocks analysed through the web UI, and any saved report can be opened by its URL. User profiles are upserted by `oid` into `users` on every sign-in.
 
 ## 06 · Users, auth & portfolio
 
@@ -328,11 +328,11 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `TAVILY_API_KEY` | No | — | Tavily web search key (graceful degradation when absent) |
 | `TAVILY_MAX_RESULTS` | No | `5` | Max results per Tavily search call |
 | `TAVILY_SEARCH_DEPTH` | No | `basic` | Tavily search depth (`basic` or `advanced`) |
-| `DB_BACKEND` | No | `sqlite` | `sqlite` or `postgres` |
+| `DB_BACKEND` | No | `sqlite` | `sqlite` or `postgres`; any other value is an error |
 | `SQLITE_PATH` | No | `reports.db` | Path to the SQLite database file |
 | `POSTGRES_DSN` | No | `postgresql://localhost:5432/ph_advisor` | PostgreSQL connection string |
 | `POSTGRES_USER` | No | `ph_advisor` | Postgres user (Docker Compose only) |
-| `POSTGRES_PASSWORD` | Compose | — | Postgres password. Docker Compose refuses to start without it |
+| `POSTGRES_PASSWORD` | Compose | — | Postgres password. Docker Compose refuses to start without it. Use URL-safe characters only (letters, digits, `-._~`): it is embedded in the connection URL |
 | `POSTGRES_DB` | No | `ph_advisor` | Postgres database name (Docker Compose only) |
 | `POSTGRES_PORT` | No | `5182` | Host port for Postgres — only when the commented-out `ports` block in `docker-compose.yml` is enabled |
 | `DRAGONFI_BASE_URL` | No | `https://api.dragonfi.ph/api/v2` | DragonFi API base URL |
@@ -360,7 +360,7 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `MCP_HOST_PORT` | No | `5184` | Host port mapped to the MCP container (Docker Compose only) |
 | `MCP_CONNECT_TIMEOUT` | No | `60` | Seconds to wait for the MCP session to initialise |
 | `MCP_REQUEST_TIMEOUT` | No | `60` | Seconds to wait for a single MCP tool response |
-| `LOG_LEVEL` | No | `INFO` | Root log level for the CLI, web, worker and MCP processes (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
+| `LOG_LEVEL` | No | `INFO` | Root log level for the CLI, web, worker and MCP processes (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). When set, it overrides the worker's `--loglevel` flag |
 | `WEB_PORT` | No | `5180` | Host port for the Flask web UI (Docker Compose only) |
 | `ADMIN_PORT` | No | `5181` | Host port for the Adminer database UI (Docker Compose only; log in with the Postgres credentials) |
 | `ENTRA_CLIENT_ID` | No | — | Microsoft Entra ID application (client) ID (enables login) |
@@ -532,12 +532,12 @@ Two GitHub Actions workflows follow a **develop → main** promotion strategy:
 | `develop-ci.yml` | push to `develop`, PRs into it | Lint, type-check, unit tests, integration tests | No |
 | `main-ci-cd.yml` | push to `main`, PRs into it, manual dispatch | Same checks; on a push also **auto version bump & tag** → build & push the GHCR image → deploy | On push only |
 
-Quality gates on every push/PR: **Ruff** (lint + format), **Pyright** (basic mode), **unit tests** (no secrets needed), an **integration tests** job (reserved for real LLM calls; no test carries the marker yet, so it passes with nothing to run). Builds are **path-gated**: the app image rebuilds only when its build inputs change (`Dockerfile`, `.dockerignore`, `requirements.txt`, `pyproject.toml`, `ph_stocks_advisor/**`, `ph_stocks_mcp/**`); deploy jobs run only when the image was rebuilt or `docker-compose.prod.yml` changed — docs/test-only merges skip the build entirely. The repository accepts **merge commits only** (squash/rebase disabled) so `develop` and `main` histories never diverge.
+Quality gates on every push/PR: **Ruff** (lint + format), **Pyright** (basic mode), **unit tests** (no secrets needed), an **integration tests** job (reserved for real LLM calls; no test carries the marker yet, so it passes with nothing to run). Builds are **path-gated**: the app image rebuilds only when its build inputs change (`Dockerfile`, `.dockerignore`, `requirements.txt`, `pyproject.toml`, `ph_stocks_advisor/**`, `ph_stocks_mcp/**`); the SSH deploy runs only when the image was rebuilt or `docker-compose.prod.yml` changed, and the Azure deploy only when the image's inputs changed — docs/test-only merges skip the build entirely. The repository accepts **merge commits only** (squash/rebase disabled) so `develop` and `main` histories never diverge.
 
 **Automatic versioning** — three things stay in lockstep on every merge to `main`: the version the running app reports, the git tag, and the published GHCR image tag. There is no manual bump. (The Azure job builds its own image from the committed source, so it reports the `pyproject.toml` floor version.)
 
 - **Source of truth: git tags (`vX.Y.Z`).** `pyproject.toml` keeps a committed version that acts as the *floor* (seeds the first release; keeps local/offline builds working).
-- The `bump` job computes `next = max(latest tag patch+1, pyproject floor)` and pushes **only an annotated tag** — never a commit. Idempotent; works with the stock `GITHUB_TOKEN`.
+- The `bump` job computes `next = max(latest tag patch+1, pyproject floor)` and pushes **only an annotated tag** — never a commit. Idempotent (a re-run reuses the tag already on the commit); works with the stock `GITHUB_TOKEN`.
 - `build-images` **bakes that version into `pyproject.toml` before building**, tags the image `latest` and `X.Y.Z` in the same run, then pulls both published tags and **asserts the version reported inside equals the tag** — failing the build on any drift.
 - The bump is gated on the same path filter as the image, so a docs-only merge creates neither a tag nor an image — every `vX.Y.Z` tag has a matching `:X.Y.Z` image in GHCR.
 - At runtime the app reads the shipped `pyproject.toml`, renders it in the footer, and exposes it at `GET /version`.
@@ -556,7 +556,7 @@ Two deployment targets are available. Azure builds its own image as soon as the 
 | Target | Triggered when | How it works |
 |--------|---------------|--------------|
 | **Azure Container Apps** | `AZURE_CREDENTIALS` secret is set | Runs `deploy.sh --update`, tags images with commit SHA |
-| **Docker Compose via SSH** | `DEPLOY_SSH_KEY` secret is set | SSHs into the server, pulls the pre-built GHCR image via `docker-compose.prod.yml`, restarts services, runs a health check |
+| **Docker Compose via SSH** | `DEPLOY_SSH_KEY` secret is set | SSHs into the server, refreshes `docker-compose.prod.yml` from the repository, pulls the pre-built GHCR image, restarts services, runs a health check |
 
 | Secret | Used by | Required? | Purpose |
 |--------|---------|-----------|---------|

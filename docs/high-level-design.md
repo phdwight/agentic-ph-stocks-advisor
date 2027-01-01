@@ -79,7 +79,7 @@ trading day.
 The worker also calls the LLM APIs (OpenAI, Anthropic) directly.
 
 Seven Compose services in development: `db`, `redis`, `mcp`, `web`, `worker`, `adminer`,
-`advisor` (one-shot CLI). Production (`docker-compose.prod.yml`) runs pre-built GHCR images,
+`advisor` (one-shot CLI, behind the `cli` profile so a plain `up` does not start it). Production (`docker-compose.prod.yml`) runs pre-built GHCR images,
 drops `advisor`, and adds an optional `cloudflared` connector (the `tunnel` profile). The
 tunnel is the only *public* ingress; the host also publishes ports 5180 (web), 5181
 (Adminer) and 5184 (MCP, which has no authentication), so keep those on a trusted network.
@@ -121,7 +121,7 @@ tunnel is the only *public* ingress; the host also publishes ports 5180 (web), 5
 | Table | Purpose | Notable columns |
 |---|---|---|
 | `reports` | One row per completed analysis (shared across users) | `symbol`, `verdict` (binary, legacy-compatible), `score` (0–100, nullable for pre-scoring rows), `summary`, six `*_section` texts, `movement_monthly_prices` and `warnings` (JSON), `created_at` |
-| `users` | Account registry (passkey + OAuth) | `oid` (PK; `passkey:<uuid>`, `email:<uuid>` or provider subject), `email`, `provider`, `user_type` (0 normal / 1 elevated), `disclaimer_version`, `disclaimer_accepted_at`, login timestamps |
+| `users` | Account registry (passkey + OAuth) | `oid` (PK; `passkey:<uuid>`, `email:<uuid>` or provider subject), `email`, `provider`, `user_type` (0 normal / 1 elevated), `disclaimer_version`, `disclaimer_accepted_at`, `tid`, `email_verified` (what the identity provider last said), login timestamps |
 | `webauthn_credentials` | Passkey public keys | `credential_id`, `user_oid`, `public_key` (public material only), `sign_count`, `transports`, `aaguid` |
 | `user_symbols` | Per-user analysed-ticker history (drives sidebar) | `user_id` (email), `symbol`, timestamps |
 | `holdings` | Elevated users' positions | `user_id`, `symbol`, `shares`, `avg_cost` |
@@ -213,7 +213,7 @@ GitHub Actions + GHCR · Cloudflare tunnel.
 - **Authentication:** WebAuthn passkeys primary (open self-signup, email-first, address
   ownership proven by an emailed 6-digit code — the newest two codes stay valid so a
   resend never strands the email being read); existing accounts without a usable passkey
-  get a single-use sign-in code valid for 1 minute. One active session per user: a new
+  get a single-use sign-in code valid for 1 minute. One active session per user, whichever sign-in method is used: a new
   sign-in revokes the previous one;
   server verifies against the **configured** RP ID/origin, never request headers (safe
   behind the tunnel). OAuth (Entra ID, Google) retained as recovery. Session cookies via
@@ -264,7 +264,8 @@ GitHub Actions + GHCR · Cloudflare tunnel.
   status all continue via PSE EDGE; remaining gaps are disclosed, scores renormalise.
 - **Failure semantics:** transient vs definitive errors are distinct types end-to-end;
   empty upstream caches are never pinned; the systemic-failure guard aborts rather than
-  fabricates when *all* dimensions fail; all dedup/rate-limit claims are released on every
+  fabricates when *all* dimensions fail or no current price can be fetched for a stock that is
+  not suspended; all dedup/rate-limit claims are released on every
   failure path; inflight locks carry TTLs.
 - **Idempotent operations:** schema migrations, lock cleanup, and SSE snapshot replay all
   tolerate retries and restarts.

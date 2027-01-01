@@ -43,6 +43,7 @@ class UserRecord:
         disclaimer_version: str | None = None,
         disclaimer_accepted_at: datetime | None = None,
         tid: str | None = None,
+        email_verified: bool | None = None,
     ) -> None:
         self.oid = oid
         self.name = name
@@ -59,6 +60,11 @@ class UserRecord:
         # Microsoft Entra ID tenant identifier (``tid`` claim) so passkey
         # logins keep the exact same ``oid:ms:<tid>:<oid>`` BYOK owner key.
         self.tid = tid
+        # What the identity provider last said about the email address
+        # (Google's ``email_verified`` claim); ``None`` when it never said.
+        # A passkey sign-in to the same account reuses it, so the account
+        # keeps one identity whichever way the user signs in.
+        self.email_verified = email_verified
 
     @property
     def is_elevated(self) -> bool:

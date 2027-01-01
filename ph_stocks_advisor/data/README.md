@@ -9,11 +9,11 @@ Data layer package providing Pydantic domain models, LangGraph shared state (`Ad
 - `[models.py:StockPrice]` - Pydantic model holding current/historical price metrics and detected `price_catalysts`.
 - `[models.py:SuspensionInfo]` - Pydantic model for PSE EDGE trading status and suspension/halt notice details.
 - `[models.py:normalize_symbol]`, `[models.py:round_price]`, `[models.py:format_price]` - Ticker normalisation and price rounding/formatting helpers.
-- `[models.py:DividendAnnouncement]` - Pydantic model for a single PSE EDGE dividend declaration with `to_summary()` helper.
+- `[models.py:DividendAnnouncement]` - Pydantic model for a single PSE EDGE dividend declaration with `to_summary()` helper, which labels non-cash (stock) dividends.
 - `[models.py:DividendInfo]` - Pydantic model grouping core dividend metrics, DragonFi financial trends/`fcf_payout_ratio`, and external news/announcements.
-- `[models.py:PriceMovement]` - Pydantic model for 1-year price statistics, drawdown, daily close series (`monthly_prices`), trend direction, catalysts, candlestick patterns, and TradingView performance.
-- `[models.py:FairValueEstimate]` - Pydantic model for valuation metrics (`pe_ratio`, `pb_ratio`, `peg_ratio`, `forward_pe`, `book_value`, `estimated_fair_value`, `discount_pct`, `is_reit`).
-- `[models.py:ControversyInfo]` - Pydantic model for sudden price spikes, risk factors, and controversy news.
+- `[models.py:PriceMovement]` - Pydantic model for 1-year price statistics, drawdown (with the peak and trough it ran between), daily close series (`monthly_prices`), trend direction, catalysts, candlestick patterns, and TradingView performance.
+- `[models.py:FairValueEstimate]` - Pydantic model for valuation metrics (`pe_ratio`, `pb_ratio`, `peg_ratio`, `forward_pe`, `book_value`, `estimated_fair_value`, `discount_pct`, `dividend_yield`, `annual_dividend_per_share`, `is_reit`).
+- `[models.py:ControversyInfo]` - Pydantic model for sudden price spikes, risk factors, and controversy news; `price_history_available` is false when no anomaly checks could run.
 - `[models.py:SentimentInfo]` - Pydantic model for global events news, sector, PHP/USD rate, BSP rate, and REIT status.
 - `[models.py:BSPKeyRateItem]` - Pydantic model for a single entry from the BSP Key Rates list with a `to_summary()` helper.
 - `[models.py:BSPKeyRates]` - Pydantic model holding structured BSP policy/money-market interest rates, inflation, USD/PHP rate, ordered `rates` list, and summary text.

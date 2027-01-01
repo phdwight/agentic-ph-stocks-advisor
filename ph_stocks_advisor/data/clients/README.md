@@ -24,8 +24,8 @@ Provides third-party API and web-scraping clients for fetching Philippine Stock 
 - `[pse_edge_company_dividends.py:fetch_company_dividend_announcements]` - Scrapes up to `max_results` `DividendAnnouncement` objects from a company's PSE EDGE `dividends_and_rights_list.ax` table.
 - `[pse_edge_dividends.py:DeclaredDividend]` - Dataclass representing a single cash-dividend declaration scraped from PSE EDGE SEC Form 6-1 or REIT-6-A disclosures, with a `to_summary()` helper.
 - `[pse_edge_dividends.py:fetch_recent_dividend_declarations]` - Resolves a symbol's `cmpy_id`, queries its `'Declaration of Cash Dividends'` disclosures on PSE EDGE (`keyword=<cmpy_id>`), and returns up to `max_matches` `DeclaredDividend` items.
-- `[tavily_search.py:search_bsp_rate]` - Queries Tavily for current BSP policy interest rate and PH 10-year bond yield context, returning a formatted string.
-- `[tavily_search.py:search_global_events]` - Queries Tavily for global geopolitical, economic, and climate events affecting the Philippine stock market, returning a formatted string.
+- `[tavily_search.py:search_bsp_rate]` - Queries Tavily for current BSP policy interest rate and PH 10-year bond yield context, returning a formatted string (empty when there are no results).
+- `[tavily_search.py:search_global_events]` - Queries Tavily for global geopolitical, economic, and climate events affecting the Philippine stock market, returning a formatted string (empty when there are no results).
 - `[tradingview.py:fetch_tradingview_snapshot]` - Fetches OHLCV, multi-period performance, volatility, and 52-week high/low metrics for a PSE stock from TradingView's public scanner API.
 - `[tradingview.py:format_tv_performance_summary]` - Formats a TradingView snapshot dict into a human/LLM-readable performance and monthly volatility summary string.
 - `[bsp.py:fetch_bsp_key_rates]` - Fetches current BSP policy and money-market interest rates from the BSP SharePoint `Key Rates` REST endpoint backing `KeyRates.aspx` into a `BSPKeyRates` model.
@@ -41,7 +41,7 @@ Provides third-party API and web-scraping clients for fetching Philippine Stock 
 - `[pse_edge.py:fetch_annual_financials]` - Ignores quarterly tables (requires `'>Current Year<'` header) and restricts inferred `fiscal_year` dates to `[this_year - 3, this_year + 1]`.
 - `[pse_edge.py:fetch_pse_edge_ohlcv]` - Deduplicates `chartData` records by `CHART_DATE` string and sorts the resulting DataFrame by its `DatetimeIndex`.
 - `[pse_edge_company_dividends.py:_parse_dividend_rows]` - Skips HTML table rows with fewer than 6 `<td>` cells or missing `dividend_rate` or `ex_date`.
-- `[tavily_search.py:_get_client]` - Gracefully degrades by returning `None` when `TAVILY_API_KEY` is unset or client initialization fails, causing all search functions to return fallback strings without raising exceptions.
+- `[tavily_search.py:_get_client]` - Gracefully degrades by returning `None` when `TAVILY_API_KEY` is unset or client initialization fails, causing all search functions to return an empty string without raising exceptions.
 - `[tradingview.py:fetch_tradingview_snapshot]` - Prefixes normalized PSE ticker with `'PSE:'` and coerces `None` metric values in the scanner response to `0.0`.
 
 ## Side Effects

@@ -28,11 +28,14 @@ def _reset_logging():
     don't leak ``configure_logging`` side-effects into the rest of the
     suite."""
     root = logging.getLogger()
+    app_logger = logging.getLogger("ph_stocks_advisor")
     saved_handlers = root.handlers[:]
     saved_level = root.level
+    saved_app_level = app_logger.level  # the Celery logging hook sets this one too
     yield
     root.handlers[:] = saved_handlers
     root.setLevel(saved_level)
+    app_logger.setLevel(saved_app_level)
 
 
 def _capture_root_output() -> tuple[io.StringIO, logging.Handler]:
@@ -150,3 +153,20 @@ def test_celery_setup_logging_handler_prevents_duplicate_emission() -> None:
     logging.getLogger("ph_stocks_advisor.task.demo").info("starting analysis for SM")
     output = buf.getvalue()
     assert output.count("starting analysis for SM") == 1
+
+
+@pytest.mark.parametrize(
+    ("env_level", "celery_flag", "expected"),
+    [
+        ("DEBUG", logging.INFO, logging.DEBUG),  # LOG_LEVEL governs the worker too
+        ("WARN", logging.INFO, logging.WARNING),  # read as leniently as everywhere else
+        ("", logging.ERROR, logging.ERROR),  # unset: Celery's --loglevel applies
+    ],
+)
+def test_worker_log_level_follows_log_level_env(monkeypatch, env_level, celery_flag, expected) -> None:
+    from ph_stocks_advisor.web.celery_app import _configure_celery_logging
+
+    monkeypatch.setenv("LOG_LEVEL", env_level)
+    _configure_celery_logging(loglevel=celery_flag)
+    assert logging.getLogger().level == expected
+    assert logging.getLogger("ph_stocks_advisor").level == expected

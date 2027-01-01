@@ -10,12 +10,8 @@ Provides:
 
 from __future__ import annotations
 
+import contextlib
 import os
-from typing import Any
-from unittest.mock import MagicMock
-
-import pytest
-from langchain_core.messages import AIMessage
 
 # ---------------------------------------------------------------------------
 # Hermetic auth defaults.
@@ -29,9 +25,48 @@ from langchain_core.messages import AIMessage
 # every environment (CI, local, Docker). Tests that want passkeys on set the
 # vars themselves (see test_passkey.py).
 # ---------------------------------------------------------------------------
+import tempfile  # noqa: E402
+from typing import Any
+from unittest.mock import MagicMock
 
-os.environ["WEBAUTHN_RP_ID"] = ""
-os.environ["WEBAUTHN_ORIGIN"] = ""
+import pytest
+from langchain_core.messages import AIMessage
+
+for _name in (
+    "WEBAUTHN_RP_ID",
+    "WEBAUTHN_ORIGIN",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "ENTRA_CLIENT_ID",
+    "ENTRA_CLIENT_SECRET",
+    "FLASK_SECRET_KEY",
+    "API_KEY_ENCRYPTION_KEY",
+    "TIMEZONE",
+    "DB_BACKEND",
+    "POSTGRES_DSN",
+    "LLM_PROVIDER",
+    "DAILY_ANALYSIS_LIMIT",
+    "BUY_SCORE_THRESHOLD",
+    "SCORE_WEIGHT_PRICE",
+    "SCORE_WEIGHT_VALUATION",
+    "SCORE_WEIGHT_DIVIDEND",
+    "SCORE_WEIGHT_MOVEMENT",
+    "SCORE_WEIGHT_CONTROVERSY",
+    "SCORE_WEIGHT_SENTIMENT",
+):
+    os.environ[_name] = ""
+
+# The same goes for storage: never a developer's real Redis (a closed port
+# instead), never ``./reports.db`` (a throwaway file instead). ``Settings``
+# reads the environment once, when ``infra.config`` is imported, so the Redis
+# URL is set only for that import — left in place it would mark Redis as
+# "configured", and the web app then insists on reaching it.
+os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"
+os.environ["SQLITE_PATH"] = os.path.join(tempfile.mkdtemp(prefix="ph-advisor-tests-"), "reports.db")
+
+import ph_stocks_advisor.infra.config  # noqa: E402,F401
+
+del os.environ["REDIS_URL"]
 
 # ---------------------------------------------------------------------------
 # Disable Langfuse tracing for the entire test session so mocked
@@ -53,6 +88,34 @@ def _disable_langfuse_tracing():
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
+
+
+@pytest.fixture(autouse=True)
+def _no_outbound_network(monkeypatch):
+    """Unit tests never leave the machine: a non-loopback connection fails at once.
+
+    A forward proxy listening on loopback counts as "outside" too.
+    """
+    import socket
+    from urllib.parse import urlsplit
+
+    proxy_ports = set()
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
+        with contextlib.suppress(ValueError):
+            port = urlsplit(os.environ.get(name, "")).port
+            if port:
+                proxy_ports.add(port)
+
+    real_connect = socket.socket.connect
+
+    def guarded(self, address):
+        if self.family in (socket.AF_INET, socket.AF_INET6):
+            host, port = address[0], address[1]
+            if host not in ("127.0.0.1", "::1", "localhost") or port in proxy_ports:
+                raise OSError(f"network access is disabled in unit tests: {address!r}")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded)
 
 
 @pytest.fixture(autouse=True)

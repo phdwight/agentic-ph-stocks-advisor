@@ -79,6 +79,7 @@ services:
 
   # ── Flask web UI ───────────────────────────────────────────────────────────
   web:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: Dockerfile
@@ -209,6 +210,7 @@ services:
 
   # ── Celery worker (runs analyses in the background) ────────────────────────
   worker:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: Dockerfile
@@ -227,7 +229,10 @@ services:
     command: ["-A", "ph_stocks_advisor.web.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=${CELERY_CONCURRENCY:-4}", "--pool=prefork"]
 
   # ── PH Stocks Advisor CLI (one-shot analysis) ─────────────────────────────
+  # Behind a profile so a plain `docker compose up` does not run (and pay for)
+  # an analysis every time. `docker compose run --rm advisor …` still works.
   advisor:
+    profiles: ["cli"]
     build:
       context: .
       dockerfile: Dockerfile
@@ -240,7 +245,7 @@ services:
       <<: *shared-env
     volumes:
       - ./output:/app/output
-    # Default: analyse TEL. Override with:
+    # Default symbol; name your own with:
     #   docker compose run --rm advisor SM BDO --pdf
     command: ["TEL"]
 

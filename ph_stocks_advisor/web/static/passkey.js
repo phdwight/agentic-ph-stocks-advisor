@@ -873,7 +873,9 @@
           if (mode === "register" && regStage === "code") {
             resendBtn.textContent = "Code sent — check your inbox.";
             setTimeout(() => {
-              if (seq === sendSeq && mode === "register" && regStage === "code") {
+              // Not tied to ``seq``: a code submitted meanwhile bumps it, and
+              // the button would then stay disabled for good.
+              if (mode === "register" && regStage === "code" && !resendInFlight) {
                 resendBtn.textContent = "Didn't get it? Resend the code";
                 resendBtn.disabled = false;
               }

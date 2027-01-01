@@ -2460,8 +2460,27 @@ dialog.ios-sheet-dialog[open] {
 
 .section-body table.metrics-table {
   width: auto;
-  min-width: 280px;
+  min-width: min(280px, 100%);
   max-width: 100%;
+}
+
+/* A table wider than its card scrolls inside the card instead of widening
+   the whole report column. */
+.section-body table.wide-table {
+  display: block;
+  overflow-x: auto;
+  /* Hug a narrow table so its header band and row lines span the box. */
+  width: fit-content;
+  max-width: 100%;
+}
+
+.agent-card,
+.section-body {
+  min-width: 0;
+}
+
+.doc-page .section-body table td {
+  overflow-wrap: anywhere;
 }
 
 .section-body table th,
@@ -3629,7 +3648,14 @@ progress.loading-spinner.inline-spinner:indeterminate {
     box-shadow: none;
     padding: calc(1rem + env(safe-area-inset-top)) 1rem calc(1.5rem + env(safe-area-inset-bottom));
     transform: translateX(-104%);
-    transition: transform 0.28s var(--ease-out);
+    /* Hidden, not just moved off-screen, so its links leave the tab order. */
+    visibility: hidden;
+    transition: transform 0.28s var(--ease-out), visibility 0s linear 0.28s;
+  }
+
+  body.drawer-open .sidebar {
+    visibility: visible;
+    transition: transform 0.28s var(--ease-out), visibility 0s;
   }
 
   body.drawer-open .sidebar {
@@ -3710,7 +3736,7 @@ progress.loading-spinner.inline-spinner:indeterminate {
   }
 
   .report-console {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1.25rem;
   }
 
@@ -3719,7 +3745,7 @@ progress.loading-spinner.inline-spinner:indeterminate {
   }
 
   .agent-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .agent-card.lead {
@@ -3817,7 +3843,39 @@ progress.loading-spinner.inline-spinner:indeterminate {
 
   .tracker-table th,
   .tracker-table td {
-    padding: 0.65rem 0.75rem;
+    padding: 0.65rem 0.6rem;
+  }
+
+  /* Fit the queue in a phone's width: fixed columns, no Elapsed column, and
+     status text that wraps instead of pushing the actions off-screen. */
+  .tracker-table {
+    table-layout: fixed;
+  }
+
+  .tracker-table th:nth-child(3),
+  .tracker-table td:nth-child(3) {
+    display: none;
+  }
+
+  .tracker-table th:nth-child(1) {
+    width: 4.6rem;
+  }
+
+  .tracker-table th:nth-child(4) {
+    width: 6.6rem;
+  }
+
+  .tracker-status-pill,
+  .error-pill {
+    white-space: normal;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    border-radius: var(--radius-sm);
+  }
+
+  .tracker-actions {
+    white-space: nowrap;
+    text-align: right;
   }
 
   .login-card {
@@ -4301,11 +4359,36 @@ progress.loading-spinner.inline-spinner:indeterminate {
   color: var(--text-secondary);
 }
 
-@media (max-width: 768px) {
+/* The mobile user row (with its own API Keys button) only exists at <=640px,
+   so the desktop button must stay until then. */
+@media (max-width: 640px) {
   .nav-user .nav-keys-btn {
     display: none;
   }
+}
 
+/* With that button kept, a long name would push the actions over the brand:
+   let the name shrink instead, and keep the buttons on one line. */
+@media (min-width: 641px) {
+  .nav-brand {
+    flex-shrink: 0;
+  }
+
+  .nav-actions,
+  .nav-user,
+  .dev-type-form,
+  .nav-user-name {
+    min-width: 0;
+  }
+
+  .nav-logout,
+  .nav-type-toggle {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 768px) {
   .nav-mobile-user {
     justify-content: space-between;
     gap: 0.6rem;

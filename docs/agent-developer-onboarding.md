@@ -72,7 +72,8 @@ Three design commitments shape almost every module:
                                            registry)
 ```
 
-The seventh compose service, `advisor`, is a one-shot CLI container that runs
+The seventh compose service, `advisor`, is a one-shot CLI container (behind the `cli`
+profile, so a plain `docker compose up` does not start it) that runs
 `ph-advisor <SYMBOL>` against the same stack — useful for smoke-testing the pipeline
 without the web UI.
 
@@ -164,16 +165,18 @@ The scenario: an authenticated user types **AREIT** and clicks *Analyse*.
    "refreshes after close" note.
 3. **Cache check:** `repository.get_latest_by_symbol(symbol)` — a fresh report short-circuits
    to `{"status": "cached", "report_id": ...}`.
-4. **Same-ticker dedup:** the route pre-generates a task id, then attempts
-   `redis.set("analysis:inflight:AREIT", task_id, nx=True, ex=600)`. Losing the claim means
-   another run is in flight → respond `{"status": "joined", "task_id": <winner's>}`
-   so this browser streams the winner's progress; joining costs no quota. Runs on a
-   customer's own API key claim a lock scoped to that user and provider instead.
-5. **Rate limit:** the winner then calls `rate_limit.reserve(redis, user_id, limit)`, which
-   atomically takes a slot in the per-user daily counter (Lua script; elevated and BYOK users
-   bypass it). A denial releases the claim. Otherwise the route calls
+4. **Join if one is running:** `analysis:inflight:AREIT` already holds a task id → respond
+   `{"status": "joined", "task_id": <that id>}` so this browser streams that run's progress;
+   joining costs no quota. Runs on a customer's own API key use a lock scoped to that user
+   and provider instead.
+5. **Rate limit:** otherwise `rate_limit.reserve(redis, user_id, limit)` atomically takes a
+   slot in the per-user daily counter (Lua script; elevated and BYOK users bypass it). A
+   refused request never touches the lock, so nobody can join a task that is not dispatched.
+6. **Claim and dispatch:** the route pre-generates a task id and attempts
+   `redis.set("analysis:inflight:AREIT", task_id, nx=True, ex=600)`, then calls
    `analyse_stock.apply_async(args=[symbol], kwargs={"user_id": ...}, task_id=task_id)` —
-   dispatching under the *same* pre-generated id is what makes joining race-free.
+   dispatching under the *same* pre-generated id is what makes joining race-free. Losing
+   the claim to a simultaneous request gives the quota slot back and joins the winner.
 
 ### Step 1 — The browser attaches to the stream
 
@@ -261,7 +264,8 @@ audited-financials fallback, explicit `is_reit`), `ControversyInfo` (spike detec
 
 1. skips entirely on upstream `error`;
 2. aborts with a clean error if **every** dimension is in `data_gaps` (systemic-failure
-   guard — nothing real to consolidate);
+   guard — nothing real to consolidate), or if no current price was retrieved for a stock
+   that is not suspended (no verdict is given without a price);
 3. builds the Pydantic `AdvisorState` (the six analyses + sorted `data_gaps`) and calls
    `ConsolidatorAgent.run`.
 
@@ -329,7 +333,7 @@ hold/accumulate/trim advisory, stored via `repo.save_portfolio_report`.
 |---|---|---|
 | DragonFi fully down (real incident: HTTP 515 on every endpoint) | Validation, price, valuation, financial trends, and REIT status all fall back to PSE EDGE (registry search, stockData scrape, financial-reports scrape, name/description REIT check). Dividend yield/payout become disclosed gaps. | `clients/dragonfi.py`, `clients/pse_edge.py`, `services/*` |
 | One data dimension empty (e.g. a stock that pays no dividends) | `EmptyAgentDataError` → fallback analysis + `data_gaps`; the score renormalises; the report states the gap. | `graph/workflow.py`, `agents/consolidator.py`, prompts |
-| Every dimension fails (total outage) | Consolidate node aborts with a clean error; nothing junk is cached. | `_make_consolidate_node` |
+| Every dimension fails, or no price can be fetched (market-data outage) | Consolidate node aborts with a clean, retryable error; nothing junk is cached. | `_make_consolidate_node` |
 | LLM key invalid or out of quota | The first specialist to hit it sets the run-wide error; the user sees a readable message with API keys redacted. | `infra/llm_errors.py`, `graph/workflow.py` |
 | Ambiguous listing status | Tri-state semantics: transient `SymbolValidationUnavailableError` vs definitive `SymbolNotFoundError`; EDGE-no-match alone is never definitive (its autocomplete omits preferred shares). | `validate_pse_symbol` |
 | Duplicate concurrent requests | `SET NX` claim; losers join the winner's SSE stream; failure paths release the claim and the rate-limit slot. | `web/analysis_routes.py`, `web/runtime.py` |

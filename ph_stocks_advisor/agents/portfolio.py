@@ -20,10 +20,18 @@ from langchain_core.runnables import RunnableConfig
 
 from ph_stocks_advisor.agents.messages import message_text
 from ph_stocks_advisor.agents.prompts import PORTFOLIO_ANALYSIS_PROMPT
+from ph_stocks_advisor.data.models import score_band
 from ph_stocks_advisor.infra.config import get_today
 from ph_stocks_advisor.infra.tracing import build_langfuse_config, flush_langfuse
 
 logger = logging.getLogger(__name__)
+
+
+def _verdict_line(verdict: str, score: int | None) -> str:
+    """The base report's verdict as the prompt states it."""
+    if score is not None:
+        return f"{score_band(score)} (score {score}/100; binary verdict {verdict or 'n/a'})"
+    return verdict or "not available"
 
 
 class PortfolioAgent:
@@ -41,6 +49,9 @@ class PortfolioAgent:
         current_price: float,
         base_report: str,
         sentiment_context: str = "",
+        verdict: str = "",
+        score: int | None = None,
+        report_warnings: list[str] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         byok_provider: str | None = None,
@@ -62,6 +73,10 @@ class PortfolioAgent:
         sentiment_context : str
             Global events / macro-sentiment analysis text to provide
             broader market context for the advisory.
+        verdict, score, report_warnings
+            The base report's verdict, 0–100 score and data-quality notes.
+            The report text itself never states the verdict, so without
+            these the advisory would have to guess it.
         byok_provider : str | None
             Active customer BYOK provider (``"openai"`` / ``"anthropic"``)
             when running on a customer-supplied API key.
@@ -87,6 +102,8 @@ class PortfolioAgent:
             unrealised_pl_pct=unrealised_pl_pct,
             base_report=base_report,
             sentiment_context=sentiment_context or "No global events context available.",
+            verdict_line=_verdict_line(verdict, score),
+            report_warnings="; ".join(report_warnings or []) or "none",
         )
 
         trace_tags = ["portfolio-analysis", "ph-stocks-advisor"]
@@ -112,6 +129,9 @@ class PortfolioAgent:
             config=invoke_config,
         )
         try:
-            return message_text(response)
+            text = message_text(response)
         finally:
             flush_langfuse()
+        if not text.strip():
+            raise RuntimeError("The model returned an empty reply.")
+        return text

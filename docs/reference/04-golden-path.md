@@ -8,7 +8,7 @@ Session user resolved (`user_id` = email). Unauthenticated visitors (`auth_enabl
 
 ## 2 · `SET NX analysis:inflight:TEL` — ★ one run per ticker
 
-The first requester claims the ticker with a pre-generated task id and queues `analyse_stock`. Anyone else asking for TEL in the meantime gets the **same** task id and attaches to its SSE stream — snapshot first, then live events. Only the winner spends a rate-limit slot — reserved atomically after the claim, **released if the run fails**.
+The first requester claims the ticker with a pre-generated task id and queues `analyse_stock`. Anyone else asking for TEL in the meantime gets the **same** task id and attaches to its SSE stream — snapshot first, then live events. Only the requester who starts the run spends a rate-limit slot — reserved atomically just before the claim, **released if the run fails** or the claim is lost.
 
 ## 3 · `run_analysis("TEL")` — worker · `graph/workflow.py`
 

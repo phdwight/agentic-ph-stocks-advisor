@@ -7,6 +7,7 @@ and the shared graph state used across the LangGraph workflow.
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -30,9 +31,18 @@ def format_price(value: float) -> str:
     return f"{value:.2f}" if abs(value) >= 1 else f"{value:.4f}"
 
 
+_SYMBOL_RE = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,19}")
+
+
 def normalize_symbol(symbol: str | None) -> str:
-    """Normalize a PSE ticker symbol (trim, uppercase, strip ``.PS`` suffix)."""
-    return (symbol or "").strip().upper().removesuffix(".PS")
+    """Normalize a PSE ticker symbol (trim, uppercase, strip ``.PS`` suffix).
+
+    Returns ``""`` for text that cannot be a ticker (control characters, inner
+    spaces, more than 20 characters), so it never reaches a database query or
+    an upstream URL.
+    """
+    cleaned = (symbol or "").strip().upper().removesuffix(".PS")
+    return cleaned if _SYMBOL_RE.fullmatch(cleaned) else ""
 
 
 # ---------------------------------------------------------------------------
@@ -178,9 +188,14 @@ class DividendAnnouncement(BaseModel):
         description="PSE circular reference number, e.g. 'C01040-2026'.",
     )
 
+    @property
+    def is_cash(self) -> bool:
+        return self.dividend_type.strip().lower() == "cash"
+
     def to_summary(self) -> str:
-        """Human-readable one-line summary."""
-        return f"{self.dividend_rate}/share, ex-date {self.ex_date}, payment {self.payment_date}"
+        """Human-readable one-line summary; a non-cash dividend is labelled as such."""
+        kind = "" if self.is_cash else f" ({self.dividend_type.strip()} dividend — shares, not cash)"
+        return f"{self.dividend_rate}/share{kind}, ex-date {self.ex_date}, payment {self.payment_date}"
 
 
 class DividendInfo(BaseModel):
@@ -204,6 +219,13 @@ class DividendInfo(BaseModel):
     five_year_avg_yield: float = 0.0
     is_reit: bool = False
     annual_dividend_per_share: float = 0.0
+    source_unavailable: bool = Field(
+        default=False,
+        description=(
+            "True when the primary market-data source could not be reached, so "
+            "missing dividend figures mean 'unknown this run', not 'pays none'."
+        ),
+    )
 
     # -- Financial enrichment (DragonFi annual income statements) --------------
     net_income_trend: dict[str, float] = Field(
@@ -240,9 +262,9 @@ class DividendInfo(BaseModel):
     recent_declared_dividends: str = Field(
         default="",
         description=(
-            "Recent cash-dividend declarations scraped from PSE EDGE "
-            "(SEC Form 6-1). Contains amount per share, ex-date, "
-            "record date, and payment date."
+            "Recent dividend declarations scraped from PSE EDGE. Contains the "
+            "amount per share, ex-date and payment date; entries that are not "
+            "cash are labelled as stock dividends."
         ),
     )
     dividend_announcements: list[DividendAnnouncement] = Field(
@@ -296,6 +318,16 @@ class PriceMovement(BaseModel):
     )
 
     # -- Technical context (candlestick, TradingView, web news) ----------------
+    drawdown_peak_price: float = Field(
+        default=0.0,
+        description="Close at the peak that the largest drawdown (``max_drawdown_pct``) fell from; 0.0 = not computed.",
+    )
+    drawdown_peak_date: str = Field(default="", description="Date (YYYY-MM-DD) of that peak.")
+    drawdown_trough_price: float = Field(
+        default=0.0,
+        description="Close at the lowest point of the largest drawdown; 0.0 = not computed.",
+    )
+    drawdown_trough_date: str = Field(default="", description="Date (YYYY-MM-DD) of that trough.")
     candlestick_patterns: str = Field(
         default="",
         description="Notable candlestick chart patterns detected from OHLCV data "
@@ -324,6 +356,14 @@ class FairValueEstimate(BaseModel):
     forward_pe: float = 0.0
     estimated_fair_value: float = 0.0
     discount_pct: float = 0.0  # positive = undervalued
+    dividend_yield: float = Field(
+        default=0.0,
+        description="Trailing dividend yield as a decimal (0.055 = 5.5%); 0.0 = not available.",
+    )
+    annual_dividend_per_share: float = Field(
+        default=0.0,
+        description="Annual dividend per share in PHP (yield × price); 0.0 = not available.",
+    )
     is_reit: bool = Field(
         default=False,
         description=(
@@ -334,6 +374,10 @@ class FairValueEstimate(BaseModel):
     )
 
 
+# Prefix of the placeholder the controversy service writes when it found no news.
+NO_NEWS_PREFIX = "No recent news"
+
+
 class ControversyInfo(BaseModel):
     """Risk and controversy data."""
 
@@ -341,6 +385,10 @@ class ControversyInfo(BaseModel):
     sudden_spikes: list[str] = Field(default_factory=list)
     risk_factors: list[str] = Field(default_factory=list)
     recent_news_summary: str = ""
+    price_history_available: bool = Field(
+        default=True,
+        description="False when the daily price history could not be fetched, so no anomaly checks ran.",
+    )
     web_news: str = Field(
         default="",
         description="Recent general & controversy news from Tavily web search.",

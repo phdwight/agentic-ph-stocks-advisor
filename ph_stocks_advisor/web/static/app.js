@@ -88,10 +88,9 @@ document.addEventListener("DOMContentLoaded", () => {
         delete errorFadeTimers[symbol];
         // Only remove if it's still in error state (user may have retried).
         const tasks = loadTasks();
-        if (tasks[symbol] && tasks[symbol].status === "error") {
-          removeTask(symbol);
-          renderTracker();
-        }
+        if (tasks[symbol] && tasks[symbol].status === "error") removeTask(symbol);
+        // Always redraw: another tab may already have removed the shared task.
+        renderTracker();
       };
       if (row && row.classList.contains("tracker-row-error")) {
         row.classList.add("is-fading");
@@ -505,9 +504,15 @@ document.addEventListener("DOMContentLoaded", () => {
             method: "POST",
             headers: { Accept: "application/json", "X-CSRFToken": document.querySelector('meta[name="csrf-token"]')?.content || "" },
           });
+          const cancelData = await cancelResp.json().catch(() => ({}));
           if (cancelResp.status === 401 || (cancelResp.redirected && cancelResp.url.includes("/auth/login"))) {
-            const cancelData = await cancelResp.json().catch(() => ({}));
             _redirectOnUnauthorized(cancelResp, cancelData);
+            return;
+          }
+          if (cancelData.status === "finished") {
+            // Too late to cancel: the run ended first. Re-attach so the
+            // stream replays its final event and the row shows the result.
+            streamStatus(taskId, sym);
             return;
           }
         } catch { /* best-effort */ }
@@ -872,6 +877,14 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   saveTasks(boot);
   renderTracker();
+
+  // A guest cannot follow a task (the stream answers 401, which would send
+  // them to the login page on every visit): drop what a signed-out session
+  // left behind in this browser.
+  if (document.body.dataset.authenticated !== "true" && Object.keys(loadTasks()).length) {
+    saveTasks({});
+    renderTracker();
+  }
 
   // Resume SSE streams for any tasks still pending
   // (re-read: rendering has just dropped the expired ones)

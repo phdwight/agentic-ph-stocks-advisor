@@ -221,6 +221,10 @@ def _complete_login(
     db_user = repo.get_user(oid)
     if db_user:
         user_dict["user_type"] = db_user.user_type
+    if provider == "google":
+        from ph_stocks_advisor.infra.user_keys import carry_over_saved_keys
+
+        carry_over_saved_keys(get_repository(), user_dict)
     begin_authenticated_session(user_dict, rotate_csrf=False)
     logger.info("%s sign-in: %s", provider.capitalize(), email)
 
@@ -916,10 +920,12 @@ def login_complete() -> ResponseReturnValue:
     if user is None:
         return jsonify({"error": _GENERIC_LOGIN_ERR}), 401
 
-    # Only accounts created via email-verified flows ("passkey" or "email")
-    # retain email_verified=True on passkey login. Entra ID and Google accounts
-    # keep their DB provider with email_verified=False so unverified emails or
-    # preferred_username claims can never access another user's BYOK keys.
+    # Accounts created via email-verified flows ("passkey" or "email") keep
+    # email_verified=True on passkey login. A Google account carries over what
+    # Google last said about the address, so it stays the same identity (same
+    # BYOK keys, same single session) whichever way its owner signs in. Entra
+    # ID accounts stay unverified: ``preferred_username`` proves nothing, and
+    # their identity is the tenant-scoped ``oid`` on both paths.
     db_provider = (user.provider or "").strip().lower()
     if db_provider in ("passkey", "email"):
         _complete_login(user.oid, user.name, user.email, provider="passkey", email_verified=True)
@@ -929,7 +935,7 @@ def login_complete() -> ResponseReturnValue:
             user.name,
             user.email,
             provider=db_provider or "passkey",
-            email_verified=False,
+            email_verified=db_provider == "google" and user.email_verified is True,
             tid=user.tid if db_provider == "microsoft" else None,
         )
     return jsonify({"ok": True, "redirect": _safe_redirect_url(session.pop("next_url", None))})

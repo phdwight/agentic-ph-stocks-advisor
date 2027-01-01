@@ -90,17 +90,16 @@ def search_bsp_rate() -> str:
 
     REITs trade as bond proxies — the risk-free yield is the competing
     return that drives their pricing — but the rate environment matters
-    to every PSE stock. Returns a formatted string (empty-safe fallback).
+    to every PSE stock. Returns a formatted string, empty when the search
+    found nothing or could not run — a placeholder sentence would read to the
+    analyst model as "searched and found nothing".
     """
     year = get_today().year
     query = (
         f"Bangko Sentral ng Pilipinas BSP policy interest rate {year} Philippine 10-year government bond yield current"
     )
     results = _search(query, max_results=3, search_depth="basic")
-    return _format_results(
-        results,
-        fallback="No BSP policy-rate context found via web search.",
-    )
+    return _format_results(results)
 
 
 def search_global_events(symbol: str, company_name: str = "") -> str:
@@ -108,7 +107,7 @@ def search_global_events(symbol: str, company_name: str = "") -> str:
 
     Covers geopolitical conflicts, pandemics, global economic shifts,
     climate events, and other macro risks relevant to Philippine stocks.
-    Returns a formatted string of search results.
+    Returns a formatted string of search results, empty when there are none.
     """
     logger.info("Tavily search_global_events invoked — symbol=%s, company=%s", symbol, company_name)
     year = get_today().year
@@ -118,10 +117,7 @@ def search_global_events(symbol: str, company_name: str = "") -> str:
         f"typhoon climate"
     )
     results = _search(query, max_results=5, search_depth="basic")
-    return _format_results(
-        results,
-        fallback="No significant global events news found via web search.",
-    )
+    return _format_results(results)
 
 
 def _format_results(results: list[dict[str, Any]], fallback: str = "") -> str:
