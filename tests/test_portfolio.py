@@ -1150,3 +1150,29 @@ def test_portfolio_run_whose_base_failed_reports_a_final_state():
     task_id, result, state = celery.backend.store_result.call_args.args
     assert (task_id, state, result["symbol"]) == ("p-1", "SUCCESS", "TEL")
     assert "base analysis failed" in result["error"]
+
+
+class TestPortfolioAgentInputs:
+    """The advisory must be built on the report's real verdict, and never be blank."""
+
+    def _run(self, reply, **kwargs):
+        from langchain_core.messages import AIMessage
+
+        from ph_stocks_advisor.agents.portfolio import PortfolioAgent
+
+        llm = MagicMock()
+        llm.invoke.return_value = AIMessage(content=reply)
+        with patch("ph_stocks_advisor.agents.portfolio.build_langfuse_config", return_value={}):
+            text = PortfolioAgent(llm).run(
+                symbol="TEL", shares=10, avg_cost=20.0, current_price=25.0, base_report="report", **kwargs
+            )
+        return text, llm.invoke.call_args.args[0][0].content
+
+    def test_prompt_states_the_verdict_score_and_data_gaps(self):
+        _, prompt = self._run("note", verdict="NOT BUY", score=15, report_warnings=["Dividend data was unavailable."])
+        assert "AVOID (score 15/100; binary verdict NOT BUY)" in prompt
+        assert "Dividend data was unavailable." in prompt
+
+    def test_blank_reply_is_an_error_not_a_saved_note(self):
+        with pytest.raises(RuntimeError, match="empty reply"):
+            self._run([{"type": "thinking", "thinking": "hmm"}])

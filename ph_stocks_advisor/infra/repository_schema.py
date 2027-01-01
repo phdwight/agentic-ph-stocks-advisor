@@ -149,6 +149,8 @@ def initialize_sqlite_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN disclaimer_accepted_at TEXT")
     if "tid" not in ucols:
         conn.execute("ALTER TABLE users ADD COLUMN tid TEXT")
+    if "email_verified" not in ucols:
+        conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER")
     conn.commit()
 
 
@@ -230,6 +232,8 @@ _PG_MIGRATIONS_SQL = [
         ADD COLUMN IF NOT EXISTS disclaimer_version VARCHAR(32),
         ADD COLUMN IF NOT EXISTS disclaimer_accepted_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS tid VARCHAR(128);
+    ALTER TABLE users
+        ADD COLUMN IF NOT EXISTS email_verified BOOLEAN;
     """,
     """
     CREATE TABLE IF NOT EXISTS holdings (

@@ -173,8 +173,8 @@ document.addEventListener("DOMContentLoaded", () => {
         // Close modal and hide portfolio section.
         closeModal();
         if (portfolioSection) portfolioSection.style.display = "none";
-        // Remove the delete button (no holding left).
-        deleteBtn.remove();
+        // No holding left to remove.
+        deleteBtn.hidden = true;
         // Clear form fields.
         document.getElementById("holding-shares").value = "";
         document.getElementById("holding-avg-cost").value = "";
@@ -242,6 +242,9 @@ document.addEventListener("DOMContentLoaded", () => {
         showError(data.error || "Failed to save holding.");
         return;
       }
+
+      // A holding now exists, so it can be removed.
+      if (deleteBtn) deleteBtn.hidden = false;
 
       // If user only clicked "Save", close modal and stop here.
       if (submitAction === "save") {

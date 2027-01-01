@@ -146,3 +146,139 @@ def test_empty_first_header_cell_does_not_shift_the_columns():
 
     out = _body_to_html("||2023|2024|\n|---|---|---|\n|Revenue|10|20|")
     assert "<th></th><th>2023</th><th>2024</th>" in out.replace("\n", "")
+
+
+def test_oversized_request_body_is_refused_before_it_is_parsed(monkeypatch):
+    from ph_stocks_advisor.infra.config import get_settings
+    from ph_stocks_advisor.web.app import _MAX_REQUEST_BYTES, create_app
+
+    get_settings.cache_clear()
+    try:
+        client = create_app().test_client()
+        big = "x" * (_MAX_REQUEST_BYTES + 1)
+        assert client.post("/analyse", data={"symbol": big}).status_code == 413
+    finally:
+        get_settings.cache_clear()
+
+
+def test_worker_waits_for_redis_instead_of_falling_back_to_cookie_sessions(monkeypatch):
+    """One worker on cookie sessions beside Redis-session siblings signs users in and out at random."""
+    import ph_stocks_advisor.web.app as app_mod
+    from ph_stocks_advisor.infra.config import get_settings
+
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    monkeypatch.setattr(app_mod.time, "sleep", lambda _seconds: None)
+    flaky = MagicMock()
+    flaky.ping.side_effect = [ConnectionError("refused"), ConnectionError("refused"), True]
+    unreachable = MagicMock()
+    unreachable.ping.side_effect = ConnectionError("refused")
+    get_settings.cache_clear()
+    settings = get_settings()
+    settings.google_client_id = "client-id"  # sign-in on
+    settings.flask_secret_key = "k" * 40
+    try:
+        # It waits for Redis (raising would make Gunicorn stop every worker) …
+        with patch("ph_stocks_advisor.infra.config.get_redis_raw", return_value=flaky):
+            app = app_mod.create_app()
+        assert flaky.ping.call_count == 3
+        assert app.config["SESSION_TYPE"] == "redis"
+        # … but without a configured Redis URL (plain local development) it falls back.
+        monkeypatch.delenv("REDIS_URL")
+        with patch("ph_stocks_advisor.infra.config.get_redis_raw", return_value=unreachable):
+            assert app_mod.create_app().config.get("SESSION_TYPE") != "redis"
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(("raw", "clean"), [(" tel.ps ", "TEL"), ("2go", "2GO"), ("A\x00B", ""), ("A B", ""), ("", "")])
+def test_symbols_are_normalised_or_rejected(raw, clean):
+    from ph_stocks_advisor.data.models import normalize_symbol
+
+    assert normalize_symbol(raw) == clean
+
+
+def test_summary_that_mentions_a_gap_is_not_itself_flagged_as_having_no_data():
+    from ph_stocks_advisor.export.formatter import inspect_report_sections
+
+    summary = (
+        "**Executive Summary**\nDividend data unavailable for 2025.\n\n"
+        "**Dividend Analysis**\nDATA UNAVAILABLE: TEL has no dividend history or data on record.\n\n"
+        "**Why This Verdict**\n- Computed without the dividend dimension (data unavailable)."
+    )
+    report = FinalReport(symbol="TEL", verdict=Verdict.BUY, summary=summary, score=70)
+    inspection = inspect_report_sections(ReportRecord.from_final_report(report))
+    status = {section.title: section.status for section in inspection.sections}
+    assert status["Executive Summary"] == status["Why This Verdict"] == "complete"
+    assert status["Dividend Analysis"] == "no-data"
+    assert not any(w.startswith(("Executive Summary", "Why This Verdict")) for w in inspection.warnings)
+
+
+def test_sentence_starting_and_ending_in_bold_is_not_a_heading():
+    from ph_stocks_advisor.export.formatter import parse_sections
+
+    text = "**Executive Summary**\n**TEL** trades at ₱1,250, close to its **fair value of ₱1,300**\nMore text."
+    sections = parse_sections(text)
+    assert [title for title, _ in sections] == ["Executive Summary"]
+    assert "fair value of ₱1,300" in sections[0][1]
+
+
+def test_export_by_id_is_named_after_the_report_it_holds(tmp_path, monkeypatch):
+    other = FinalReport(symbol="SM", verdict=Verdict.BUY, summary="**Executive Summary**\nok", score=70)
+    record = ReportRecord.from_final_report(other)
+    record.id = 8
+    record.created_at = datetime.now(UTC)
+    repo = MagicMock()
+    repo.get_by_id.return_value = record
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OUTPUT_DIR", raising=False)
+    monkeypatch.setattr(sys, "argv", ["ph-advisor-html", "TEL", "--id", "8"])
+    from ph_stocks_advisor.infra.config import get_settings
+
+    get_settings.cache_clear()
+    settings = get_settings()
+    settings.output_dir = str(tmp_path)
+    try:
+        with patch("ph_stocks_advisor.export.formatter.get_repository", return_value=repo):
+            export_cli(HtmlFormatter())
+    finally:
+        get_settings.cache_clear()
+    assert [p.name for p in tmp_path.iterdir()] == ["SM_report.html"]
+
+
+def test_unknown_database_backend_is_an_error_not_sqlite():
+    import ph_stocks_advisor.infra.config as cfg
+
+    settings = cfg.Settings()
+    settings.db_backend = "postgresql"
+    cfg._reset_repository()
+    try:
+        with pytest.raises(ValueError, match="DB_BACKEND"):
+            cfg.get_repository(settings)
+    finally:
+        cfg._reset_repository()
+
+
+def test_key_redaction_leaves_ordinary_words_alone():
+    from ph_stocks_advisor.infra.user_keys import redact_api_keys
+
+    assert redact_api_keys("risk-adjusted-returns and task-management-system") == (
+        "risk-adjusted-returns and task-management-system"
+    )
+    assert redact_api_keys("key=sk-proj-abcdefgh12345678") == "key=[redacted-api-key]"
+
+
+def test_failed_sqlite_write_does_not_keep_the_write_lock(tmp_path):
+    from ph_stocks_advisor.infra.repository import WebAuthnCredentialRecord
+
+    repo = SQLiteReportRepository(str(tmp_path / "lock.db"))
+    repo.initialize()
+    cred = WebAuthnCredentialRecord(credential_id="c", user_oid="u", public_key="k", sign_count=0, transports=[])
+    repo.add_webauthn_credential(cred)
+    with pytest.raises(sqlite3.IntegrityError):
+        repo.add_webauthn_credential(cred)
+    repo.get_webauthn_credential("c")  # the next use of this thread's connection
+    other = sqlite3.connect(str(tmp_path / "lock.db"), timeout=0.2)
+    other.execute("INSERT INTO user_symbols (user_id, symbol, created_at) VALUES ('a', 'TEL', 'now')")
+    other.commit()
+    other.close()
+    repo.close()

@@ -108,9 +108,11 @@ declarations, ex-dates, or payout amounts, incorporate those details
 into your analysis. Mention any upcoming or recently announced dividends.
 
 **IMPORTANT — ``recent_declared_dividends`` from PSE EDGE:**
-If this field is non-empty, it contains **official** cash-dividend declarations
-filed with the SEC/PSE. These are the most authoritative source for dividend
-amount, ex-date, record date, and payment date. Always prefer this data
+If this field is non-empty, it contains **official** dividend declarations
+filed with the SEC/PSE. An entry labelled as a stock dividend is a share
+distribution, not cash: never quote it as a peso amount or add it to the
+yield. These are the most authoritative source for dividend amount, ex-date,
+record date, and payment date. Always prefer this data
 over web search snippets when both are available. State the declared amount,
 ex-date, and payment date explicitly.
 
@@ -148,8 +150,11 @@ Given the 1-year price movement data for **{symbol}**, write a concise analysis
 (4-7 sentences) covering:
 - The overall trend direction and magnitude.
 - **If ``max_drawdown_pct`` is more negative than -10 %, you MUST flag the
-  significant intra-year drawdown. Compare the peak (``max_price``) to the
-  trough (``min_price``) and describe the drop.  A stock can still show a
+  significant intra-year drawdown. Describe the drop from its own peak
+  (``drawdown_peak_price`` on ``drawdown_peak_date``) to its trough
+  (``drawdown_trough_price`` on ``drawdown_trough_date``). Do NOT use
+  ``max_price`` / ``min_price`` for this — the year's low can come before
+  its high, which is a rally, not a drop.  A stock can still show a
   positive year-change while hiding a large mid-year crash — always surface
   this for the investor.**
 - Volatility concerns.
@@ -235,6 +240,9 @@ Given the following global-events data, write a concise analysis
    attractiveness. Never describe a dividend stock's price weakness as
    pure "momentum" without first considering competing yields. If
    ``bsp_rate`` is empty, say the rate environment could not be checked.
+   If ``global_events_news`` is empty, no current-events search results are
+   available this run: say so, and do not describe the backdrop as calm or
+   present events from memory as current news.
 
 6. **Net sentiment assessment** — summarise the overall global-events
    sentiment as **Positive**, **Neutral**, or **Negative** for the
@@ -299,14 +307,15 @@ Instead, compute a **Weighted Average Fair Value** using these three models:
      infrastructure.
 
 2. **Dividend Discount Model (DDM) — 40% weight**
-   - Use the annualised dividend and a projected growth rate
-     (standard 2-3% for REITs).
+   - Use ``annual_dividend_per_share`` from the data as the annualised
+     dividend and a projected growth rate (standard 2-3% for REITs). If it
+     is 0, the dividend is not in the data: say so and leave this model out.
    - Discount Rate (Cost of Equity) = current 10-year PHP BVAL rate
      + Risk Premium of 2.0%-3.0%.
 
 3. **Yield-Spread Comparative — 20% weight**
-   - Compute the price required to match the sector's average dividend
-     yield (e.g. compare to AREIT or the 5-year average REIT yield).
+   - Compare ``dividend_yield`` from the data with the sector's average
+     dividend yield, and compute the price required to match it.
 
 *Phase 2 — Qualitative "Moat" Adjustment (+/- 10%)*
 
@@ -325,9 +334,13 @@ Adjust the weighted Fair Value by up to +/- 10% based on:
   the Weighted Fair Value by **more than 15%**.
 - Always include a **Margin of Safety** entry price (~10% below the
   midpoint of the Fair Value range).
-- If any inputs (NAV, BVAL rate, sector yield, WALE) are missing from
-  the data, state which model weights you applied and note the
-  assumption clearly.
+- The data carries ONLY the price, P/E, P/B, book value per share, the
+  Graham estimate and (when non-zero) ``dividend_yield`` /
+  ``annual_dividend_per_share``. It does NOT carry the fair value of
+  investment properties, the BVAL rate, a sector-average yield, WALE or
+  ROFR facts. Any figure you use for those is an assumption from general
+  knowledge, not current data: label it as an assumption, never present it
+  as a reported figure, and state which model weights you applied.
 
 Data:
 {data}
@@ -512,14 +525,14 @@ evidence — do NOT try to average them yourself. Calibrate per this rubric:
   well-covered, sustainable yield attractive vs peers (REIT payout rules
   are normal, not a risk); <30 = cut, suspended, or unsustainable payout.
 - **movement_score** — 50 = no notable flow; >70 requires accumulation
-  signals (net foreign buying, constructive volume); <30 = distribution,
+  signals (sustained buying pressure, constructive volume); <30 = distribution,
   heavy selling pressure, or violent unexplained swings.
 - **controversy_score** — 50 = routine/no flags; >70 = clean record with
   transparent disclosures; <30 = active investigations, governance issues,
   or unexplained price/volume events that warrant caution.
-- **sentiment_score** — 50 = neutral backdrop; >70 requires upgrades or
-  clear positive catalysts; <30 = downgrades or hostile macro conditions
-  for this specific stock.
+- **sentiment_score** — 50 = neutral backdrop; >70 requires clear
+  positive catalysts or a supportive rate and macro backdrop; <30 = hostile
+  macro conditions for this specific stock.
 
 Use the full range — reserve 80+ and 20- for genuinely strong evidence,
 and do not default every dimension to 50.
@@ -554,6 +567,9 @@ The investor holds the following position in **{symbol}**:
 Below is the **latest stock analysis report** for {symbol}:
 
 {base_report}
+
+**The app's verdict for a NEW buyer of {symbol}:** {verdict_line}
+**Data gaps and quality notes on that report:** {report_warnings}
 
 **Global Events & Market Sentiment:**
 {sentiment_context}

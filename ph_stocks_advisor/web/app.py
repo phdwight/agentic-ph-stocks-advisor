@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import hmac
 import logging
+import os
 import secrets
+import time
 import tomllib
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError
@@ -204,6 +206,12 @@ def _verdict_chip(record) -> dict:
     return {"label": label, "cls": "buy" if verdict == "BUY" else "not-buy"}
 
 
+# Largest request body accepted (forms and small JSON objects only).
+_MAX_REQUEST_BYTES = 1024 * 1024
+# Pause between a starting worker's attempts to reach the session Redis.
+_SESSION_REDIS_RETRY_SECONDS = 2
+
+
 def create_app() -> Flask:
     """Application factory — returns a configured Flask instance."""
     settings = get_settings()
@@ -234,15 +242,37 @@ def create_app() -> Flask:
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     # Cache static assets in browsers for 1 hour; reduces load at scale.
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
+    # Every request body here is a short form or JSON object. Without a cap,
+    # anyone could make a worker read and parse an arbitrarily large upload.
+    app.config["MAX_CONTENT_LENGTH"] = _MAX_REQUEST_BYTES
 
     # Try server-side Redis sessions.  If Redis is unreachable fall back
     # to the default signed-cookie sessions (safe now that we no longer
     # store the large MSAL token cache in the session).
+    #
+    # Not when sign-in is on and a Redis URL was configured, though: each
+    # Gunicorn worker runs this on its own, so one that starts during a Redis
+    # blip would keep cookie sessions for life while its siblings use Redis,
+    # and users would be signed in on one worker and guests on the next. That
+    # worker waits for Redis instead. (It must not raise: Gunicorn treats a
+    # worker that fails to boot as fatal and stops every other worker too.)
+    redis_required = settings.auth_enabled and bool(os.environ.get("REDIS_URL", "").strip())
     try:
         from ph_stocks_advisor.infra.config import get_redis_raw
 
         session_redis = get_redis_raw()
-        session_redis.ping()
+        while True:
+            try:
+                session_redis.ping()
+                break
+            except Exception:
+                if not redis_required:
+                    raise
+                logger.error(
+                    "Redis (REDIS_URL) is unreachable. Sign-in sessions are stored there; retrying in %d s.",
+                    _SESSION_REDIS_RETRY_SECONDS,
+                )
+                time.sleep(_SESSION_REDIS_RETRY_SECONDS)
         app.config["SESSION_TYPE"] = "redis"
         app.config["SESSION_PERMANENT"] = False
         app.config["SESSION_REDIS"] = session_redis
@@ -251,6 +281,8 @@ def create_app() -> Flask:
         Session(app)
         logger.info("Server-side Redis sessions enabled.")
     except Exception:
+        if redis_required:
+            raise
         logger.warning("Redis unavailable for sessions — using signed-cookie sessions.")
 
     # Create the schema now rather than leaving it to whichever request
@@ -477,12 +509,14 @@ def create_app() -> Flask:
         if not settings.auth_enabled:
             return None
 
-        json_body = request.get_json(silent=True) if request.is_json else None
-        token = (
-            request.headers.get("X-CSRFToken")
-            or (request.form.get("csrf_token") if request.form else None)
-            or (json_body.get("csrf_token") if isinstance(json_body, dict) else None)
-        )
+        # The header first: the body is only parsed for callers that put the
+        # token there, not for every request that arrives without one.
+        token = request.headers.get("X-CSRFToken")
+        if not token and session.get("_csrf_token"):
+            json_body = request.get_json(silent=True) if request.is_json else None
+            token = (request.form.get("csrf_token") if request.form else None) or (
+                json_body.get("csrf_token") if isinstance(json_body, dict) else None
+            )
         expected_token = session.get("_csrf_token")
         csrf_ok = False
         if isinstance(token, str) and token and isinstance(expected_token, str) and expected_token:

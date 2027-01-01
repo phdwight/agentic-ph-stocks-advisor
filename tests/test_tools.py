@@ -1113,10 +1113,12 @@ class TestTavilySearch:
         assert "Severe weather disrupts power grid" in result
 
     @patch("ph_stocks_advisor.data.clients.tavily_search._search", return_value=[])
-    def test_empty_search_returns_fallback_message(self, _mock):
-        from ph_stocks_advisor.data.clients.tavily_search import search_global_events
+    def test_empty_search_returns_nothing_rather_than_a_sentence(self, _mock):
+        """A placeholder sentence would read to the model as "searched, found nothing"."""
+        from ph_stocks_advisor.data.clients.tavily_search import search_bsp_rate, search_global_events
 
-        assert "No significant global events" in search_global_events("XYZ")
+        assert search_global_events("XYZ") == ""
+        assert search_bsp_rate() == ""
 
 
 # ---------------------------------------------------------------------------

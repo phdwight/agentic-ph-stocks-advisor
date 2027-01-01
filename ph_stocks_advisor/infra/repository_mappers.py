@@ -75,6 +75,11 @@ def row_to_report(row: Any) -> ReportRecord:
     )
 
 
+def _optional_bool(value: Any) -> bool | None:
+    """SQLite stores booleans as 0/1; keep NULL as "unknown"."""
+    return None if value is None else bool(value)
+
+
 def row_to_user(row: Any) -> UserRecord:
     """Convert a database row into a :class:`UserRecord`."""
     return UserRecord(
@@ -86,6 +91,7 @@ def row_to_user(row: Any) -> UserRecord:
         disclaimer_version=_row_get(row, "disclaimer_version", None),
         disclaimer_accepted_at=_parse_datetime(_row_get(row, "disclaimer_accepted_at", None)),
         tid=_row_get(row, "tid", None),
+        email_verified=_optional_bool(_row_get(row, "email_verified", None)),
         created_at=_require_datetime(row["created_at"]),
         last_login_at=_require_datetime(row["last_login_at"]),
     )

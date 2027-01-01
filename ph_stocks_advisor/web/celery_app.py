@@ -12,6 +12,7 @@ and can be overridden via the ``REDIS_URL`` environment variable.
 from __future__ import annotations
 
 import logging
+import os
 
 from celery import Celery
 from celery.signals import setup_logging
@@ -20,6 +21,7 @@ from ph_stocks_advisor.infra.config import get_settings
 from ph_stocks_advisor.infra.logging import (
     LOG_FORMAT_CELERY,
     LOG_FORMAT_CELERY_TASK,
+    _resolve_level,
     configure_logging,
 )
 
@@ -53,10 +55,15 @@ def _configure_celery_logging(loglevel: int | None = None, **_kwargs: object) ->
     used to attach a *second* handler to ``ph_stocks_advisor.*`` and
     duplicate every line in the worker output.
     """
-    configure_logging(loglevel)
+    # ``LOG_LEVEL`` governs every process, the worker included, and is read the
+    # same forgiving way everywhere ("WARN" works; Celery's own ``--loglevel``
+    # would reject it and the worker would not start). Without it, Celery's
+    # flag applies.
+    level = _resolve_level(None if os.getenv("LOG_LEVEL", "").strip() else loglevel)
+    configure_logging(level)
     # Make sure our app logger inherits the worker's loglevel without
     # acquiring its own handler (propagation does the actual emitting).
-    logging.getLogger("ph_stocks_advisor").setLevel(loglevel or logging.INFO)
+    logging.getLogger("ph_stocks_advisor").setLevel(level)
 
 
 # Auto-discover task modules inside the web package

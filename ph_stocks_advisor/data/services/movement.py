@@ -110,6 +110,16 @@ def fetch_price_movement(symbol: str) -> PriceMovement:
         cummax = hist["Close"].cummax()
         drawdown = (hist["Close"] - cummax) / cummax * 100
         max_drawdown_pct = round(float(drawdown.min()), 2) if len(drawdown) > 0 else 0.0  # type: ignore[arg-type]
+        # The prices the drawdown actually ran between. The year's low is not
+        # a stand-in for the trough: it may have come before the peak.
+        dd_peak = dd_trough = 0.0
+        dd_peak_date = dd_trough_date = ""
+        if max_drawdown_pct < 0:
+            trough_pos = int(drawdown.to_numpy().argmin())
+            peak_pos = int(hist["Close"].iloc[: trough_pos + 1].to_numpy().argmax())
+            dd_peak, dd_trough = float(closes[peak_pos]), float(closes[trough_pos])
+            dd_peak_date = pd.Timestamp(hist.index[peak_pos]).strftime("%Y-%m-%d")
+            dd_trough_date = pd.Timestamp(hist.index[trough_pos]).strftime("%Y-%m-%d")
 
         # Candlestick pattern analysis (uses full OHLCV)
         candle_summary = analyse_candlesticks(hist)
@@ -163,6 +173,10 @@ def fetch_price_movement(symbol: str) -> PriceMovement:
             min_price=round_price(min_price),
             volatility=round(volatility, 4),
             max_drawdown_pct=max_drawdown_pct,
+            drawdown_peak_price=round_price(dd_peak),
+            drawdown_peak_date=dd_peak_date,
+            drawdown_trough_price=round_price(dd_trough),
+            drawdown_trough_date=dd_trough_date,
             trend=trend,
             monthly_prices=monthly_prices,
             price_catalysts=catalysts,

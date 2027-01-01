@@ -69,6 +69,7 @@ class _ReportPDF(FPDF):
         self.set_text_color(160, 160, 160)
         self.multi_cell(_BODY_W, 3, _sanitize(DATA_SOURCES), align="C")
         self.set_font("Helvetica", "I", 7)
+        self.set_x(self.l_margin)  # multi_cell leaves x at the right margin
         self.cell(0, 4, f"Page {self.page_no()}/{{nb}}", align="C")
 
 

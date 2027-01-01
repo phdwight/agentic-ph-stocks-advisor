@@ -21,6 +21,10 @@ active session is immediately invalidated:
 * When Redis sessions are configured, transient Redis errors raise
   :class:`SessionStoreUnavailableError` (HTTP 503) rather than falling back to
   a stale per-worker in-process map or clearing the user's session cookie.
+* An email-keyed session is also recorded under its account id, so signing in
+  to the same account by a method that does not vouch for the email (a
+  passkey added to a Google or Microsoft account) still evicts it, and is
+  evicted by it.
 * Explicit logout clears ``auth:active_session:<user_key>`` atomically *only*
   when the caller's token matches the currently active token, so an already
   evicted device can never log out the newly signed-in device.
@@ -28,6 +32,7 @@ active session is immediately invalidated:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -163,6 +168,21 @@ def canonical_user_key(user: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _account_key(user: dict[str, Any] | None, primary: str | None) -> str | None:
+    """Return the ``oid`` key that an email-keyed session is also tracked under.
+
+    One account can be signed in to in ways that do not agree on whether its
+    email is verified (Google versus a passkey added to that account), which
+    gives its sessions different primary keys. The account id is the same on
+    every path, so a record under it lets each of them evict the other.
+    """
+    if not primary or not primary.startswith("email:") or not isinstance(user, dict):
+        return None
+    raw_oid = user.get("oid")
+    oid = raw_oid.strip() if isinstance(raw_oid, str) else ""
+    return f"oid:{hashlib.sha256(oid.encode()).hexdigest()}" if oid else None
+
+
 def _sid_digest(sid: str) -> str:
     return hashlib.sha256(sid.encode()).hexdigest()
 
@@ -219,6 +239,8 @@ def _parse_record(raw: Any) -> dict[str, str | None] | None:
                 "token": data["token"],
                 "sid": data.get("sid") if isinstance(data.get("sid"), str) else None,
                 "store_id": data.get("store_id") if isinstance(data.get("store_id"), str) else None,
+                # Primary key of the session that wrote the record (absent on older records).
+                "key": data.get("key") if isinstance(data.get("key"), str) else None,
             }
     return None
 
@@ -327,7 +349,30 @@ def register_active_session(user: dict[str, Any]) -> str:
         return token
 
     cur_sid, cur_store_id = _current_flask_session_ids()
-    record: dict[str, str | None] = {"token": token, "sid": cur_sid, "store_id": cur_store_id}
+    record: dict[str, str | None] = {"token": token, "sid": cur_sid, "store_id": cur_store_id, "key": user_key}
+    for key in filter(None, (user_key, _account_key(user, user_key))):
+        prev = _swap_active_record(key, record)
+        prev_token = prev.get("token") if prev else None
+        if not prev_token or prev_token == token:
+            continue
+        logger.info("Evicted previous active session for user %s on new sign-in.", user.get("email") or user.get("oid"))
+        _evict_previous_session(prev, cur_store_id)  # type: ignore[arg-type]
+        # The displaced session may have its primary record under another key
+        # (it was email-keyed, this sign-in is not). Remove that one as well,
+        # or the session would come back once this record is gone.
+        prev_key = prev.get("key") if prev else None
+        if prev_key and prev_key not in (key, user_key):
+            _clear_active_record(prev_key, prev_token)
+
+    if has_request_context():
+        g._active_session_cache_key = (user_key, token)
+        g._active_session_cache_val = True
+
+    return token
+
+
+def _swap_active_record(user_key: str, record: dict[str, str | None]) -> dict[str, str | None] | None:
+    """Store *record* as the active session under *user_key*; return the one it replaced."""
     payload = json.dumps(record)
     redis_key = f"{_ACTIVE_SESSION_PREFIX}{user_key}"
     ttl = _active_session_ttl()
@@ -355,16 +400,7 @@ def register_active_session(user: dict[str, Any]) -> str:
             existing = _ACTIVE_SESSIONS.get(user_key)
             prev = existing[0] if existing else None
             _ACTIVE_SESSIONS[user_key] = (record, now + ttl)
-
-    if prev is not None and prev.get("token") != token:
-        logger.info("Evicted previous active session for user %s on new sign-in.", user.get("email") or user.get("oid"))
-        _evict_previous_session(prev, cur_store_id)
-
-    if has_request_context():
-        g._active_session_cache_key = (user_key, token)
-        g._active_session_cache_val = True
-
-    return token
+    return prev
 
 
 def is_session_active(
@@ -436,11 +472,73 @@ def is_session_active(
             except Exception:
                 logger.debug("Failed to refresh active-session TTL for %s", redis_key)
 
+    # A newer sign-in to the same account through another method replaces the
+    # record under the account id. No record there (older session, expired
+    # key) is not evidence of anything, and a record written by a session with
+    # this same primary key says nothing the primary record has not already
+    # said (it may simply be older, e.g. written before a rollback) — so only
+    # a different token from a differently-keyed session evicts.
+    #
+    # The record is kept alive with the session (and re-created when it has
+    # expired or predates this scheme): a later sign-in by the other method
+    # finds this session through it, and must be able to for as long as the
+    # session itself lasts.
+    account_key = _account_key(user, user_key)
+    if result and account_key and active is not None:
+        other = _read_active_record(account_key, redis_client, now)
+        if other is None:
+            _store_account_record(account_key, {**active, "key": user_key}, redis_client, ttl, now)
+        elif hmac.compare_digest(token or "", other.get("token") or ""):
+            if redis_client is not None:
+                with contextlib.suppress(Exception):
+                    redis_client.expire(f"{_ACTIVE_SESSION_PREFIX}{account_key}", ttl)
+        elif other.get("key") != user_key:
+            result = False
+        else:
+            # Same kind of session, older token: the primary record is the
+            # authority, so bring this one back in step with it.
+            _store_account_record(account_key, {**active, "key": user_key}, redis_client, ttl, now, replace=True)
+
     if use_request_cache and has_request_context():
         g._active_session_cache_key = cache_key
         g._active_session_cache_val = result
 
     return result
+
+
+def _store_account_record(
+    account_key: str,
+    record: dict[str, str | None],
+    redis_client: Any,
+    ttl: int,
+    now: float,
+    *,
+    replace: bool = False,
+) -> None:
+    """Put a missing account-id record back (unless another sign-in has just
+    written one), or with *replace* overwrite a stale one."""
+    if redis_client is not None:
+        with contextlib.suppress(Exception):
+            redis_client.set(f"{_ACTIVE_SESSION_PREFIX}{account_key}", json.dumps(record), nx=not replace, ex=ttl)
+        return
+    with _STORE_LOCK:
+        if replace or account_key not in _ACTIVE_SESSIONS:
+            _ACTIVE_SESSIONS[account_key] = (record, now + ttl)
+
+
+def _read_active_record(user_key: str, redis_client: Any, now: float) -> dict[str, str | None] | None:
+    """Read one active-session record from wherever :func:`is_session_active` read the first."""
+    if redis_client is not None:
+        try:
+            return _parse_record(redis_client.get(f"{_ACTIVE_SESSION_PREFIX}{user_key}"))
+        except Exception as exc:
+            if _is_redis_backed():
+                raise SessionStoreUnavailableError("Session store temporarily unavailable") from exc
+            return None
+    with _STORE_LOCK:
+        _prune_local(now)
+        entry = _ACTIVE_SESSIONS.get(user_key)
+        return entry[0] if entry else None
 
 
 def clear_active_session(user: dict[str, Any] | None, token: str | None) -> None:
@@ -451,7 +549,12 @@ def clear_active_session(user: dict[str, Any] | None, token: str | None) -> None
     user_key = canonical_user_key(user)
     if not user_key or not isinstance(token, str) or not token:
         return
+    for key in filter(None, (user_key, _account_key(user, user_key))):
+        _clear_active_record(key, token)
 
+
+def _clear_active_record(user_key: str, token: str) -> None:
+    """Delete the record under *user_key* if it still holds *token*."""
     redis_key = f"{_ACTIVE_SESSION_PREFIX}{user_key}"
     now = time.time()
     try:

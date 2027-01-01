@@ -174,6 +174,17 @@ class TestExtractVerdict:
     def test_the_word_buy_in_prose_is_not_a_verdict(self, prose):
         assert ConsolidatorAgent._extract_verdict(prose) == Verdict.NOT_BUY
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "**Why This Verdict**\n\nBuyers pay 40% above fair value.\n\nVerdict: NOT BUY",
+            "## Why This Verdict\nBuy-side demand is weak.\n\nVerdict: NOT BUY",
+            "Verdict: BUY was the earlier view.\n\nVerdict: NOT BUY",
+        ],
+    )
+    def test_the_last_verdict_line_wins_over_a_heading(self, text):
+        assert ConsolidatorAgent._extract_verdict(text) == Verdict.NOT_BUY
+
     def test_case_insensitive(self):
         assert ConsolidatorAgent._extract_verdict("**verdict: not buy**") == Verdict.NOT_BUY
         assert ConsolidatorAgent._extract_verdict("**Verdict: Buy**") == Verdict.BUY

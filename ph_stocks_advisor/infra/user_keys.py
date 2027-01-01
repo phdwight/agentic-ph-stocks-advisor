@@ -48,7 +48,8 @@ _MIN_KEY_LEN = 16
 _MAX_KEY_LEN = 256
 _MAX_VERIFY_ERROR_BYTES = 4096
 
-_KEY_REDACT_RE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
+# The left boundary keeps ordinary words ("risk-adjusted", "task-management") intact.
+_KEY_REDACT_RE = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{8,}")
 
 __all__ = [
     "PROVIDER_LABELS",
@@ -60,6 +61,8 @@ __all__ = [
     "UserApiKeyMissingError",
     "decrypt_api_key",
     "encrypt_api_key",
+    "adopt_keys_of_previous_owner",
+    "carry_over_saved_keys",
     "ensure_encryption_configured",
     "exception_contains_api_key",
     "get_active_user_llm_provider",
@@ -121,6 +124,48 @@ def exception_contains_api_key(exc: BaseException) -> bool:
         if cur.__context__ is not None:
             stack.append(cur.__context__)
     return False
+
+
+def adopt_keys_of_previous_owner(repo: Any, previous_owner: str, owner: str) -> None:
+    """Move an account's saved keys from the owner id it used to have to *owner*.
+
+    A Google account signed in to by passkey used to be filed under
+    ``oid:<sub>``; it is now filed under its verified email on every path.
+    Without this its saved keys would stay under the old id, where the user
+    could neither use nor delete them. A provider key the new owner already
+    has wins; the old copy is removed either way.
+    """
+    previous_owner = normalize_key_owner(previous_owner)
+    owner = normalize_key_owner(owner)
+    if not previous_owner or not owner or previous_owner == owner:
+        return
+    old_keys = repo.list_user_llm_keys(previous_owner)
+    if not old_keys:
+        return
+    have = {record.provider for record in repo.list_user_llm_keys(owner)}
+    old_active = repo.get_active_user_llm_provider(previous_owner)
+    for record in old_keys:
+        if record.provider not in have:
+            full = repo.get_user_llm_key(previous_owner, record.provider)
+            if full is not None:
+                full.user_id = owner
+                repo.save_user_llm_key(full, activate=not have and record.provider == old_active)
+        repo.delete_user_llm_key(previous_owner, record.provider)
+    logger.info("Moved saved API keys of %s to their account's current owner id.", previous_owner)
+
+
+def carry_over_saved_keys(repo: Any, user: dict[str, Any]) -> None:
+    """Bring *user*'s saved keys along when their account is now filed under its email.
+
+    Never raises: a sign-in must not fail over this.
+    """
+    try:
+        owner = user_key_owner(user)
+        oid = user.get("oid")
+        if owner and not owner.startswith("oid:") and isinstance(oid, str) and oid.strip():
+            adopt_keys_of_previous_owner(repo, f"oid:{oid.strip()}", owner)
+    except Exception:
+        logger.warning("Could not carry saved API keys over for %s", user.get("email"), exc_info=True)
 
 
 def user_key_owner(user: dict[str, Any] | None) -> str | None:

@@ -76,7 +76,10 @@ def _parse_args() -> argparse.Namespace:
 
 def _analyse_single(symbol: str, requested_formats: list[str], output_path: str | None) -> bool:
     """Run analysis for one symbol. Returns True on success."""
-    symbol = normalize_symbol(symbol)
+    raw_symbol, symbol = symbol, normalize_symbol(symbol)
+    if not symbol:
+        print(f"❌ {raw_symbol!r} is not a valid stock symbol (letters and digits only).")
+        return False
     print(f"\n🔍 Analysing {symbol} — this may take a minute …\n")
 
     try:

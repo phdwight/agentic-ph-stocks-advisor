@@ -212,6 +212,8 @@ class TestSTE100WritingStandard:
             unrealised_pl_pct=4.1667,
             base_report="report",
             sentiment_context="neutral",
+            verdict_line="BUY (score 72/100; binary verdict BUY)",
+            report_warnings="none",
         )
         assert "ASD-STE100" in portfolio
 

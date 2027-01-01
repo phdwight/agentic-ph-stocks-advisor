@@ -55,6 +55,8 @@ def fetch_fair_value(symbol: str) -> FairValueEstimate:
 
     current_price = float(profile.get("price", 0) or 0) if profile else 0.0
     is_reit = bool(profile.get("isREIT", False)) if profile else False
+    # DragonFi reports the yield as a percentage (5.54 means 5.54%).
+    dividend_yield = float(profile.get("dividendYield", 0) or 0) / 100.0 if profile else 0.0
 
     # Extract from DragonFi valuation
     if not valuation:
@@ -91,6 +93,8 @@ def fetch_fair_value(symbol: str) -> FairValueEstimate:
             forward_pe=0.0,
             estimated_fair_value=round_price(estimated_fv),
             discount_pct=discount,
+            dividend_yield=round(dividend_yield, 6),
+            annual_dividend_per_share=round(current_price * dividend_yield, 4),
             is_reit=is_reit,
         )
 

@@ -188,7 +188,9 @@ def parse_sections(summary: str) -> list[tuple[str, str]]:
         #           **Price Analysis:----**
         #           **Price Analysis----:**
         #           **Price Analysis**          (no colon)
-        heading_match = re.match(r"^\*\*(.+?)(?::[-\s]*\*\*|-{2,}:\*\*|:\*\*|\*\*)\s*$", stripped)
+        # The title itself holds no "**": a sentence that merely starts and
+        # ends in bold ("**TEL** trades near its **fair value**") is body text.
+        heading_match = re.match(r"^\*\*((?:(?!\*\*).)+?)(?::[-\s]*\*\*|-{2,}:\*\*|:\*\*|\*\*)\s*$", stripped)
         if heading_match:
             if current_lines:
                 sections.append((current_title, "\n".join(_strip_title_from_body(current_title, current_lines))))
@@ -370,7 +372,11 @@ def inspect_report_sections(record: Any, *, log_anomalies: bool = False) -> Repo
 
     views: list[SectionView] = []
     for title, body in parsed:
-        status, badge = classify_body_status(body)
+        # Only a specialist's own section can be a gap. The Executive Summary
+        # and "Why This Verdict" are told to MENTION gaps ("dividend data
+        # unavailable"), which must not mark those sections as having no data.
+        is_dimension = classify_section_dimension(title) is not None
+        status, badge = classify_body_status(body) if is_dimension else ("complete", "Complete")
         views.append(SectionView(title=title, body=body, status=status, badge=badge))
         if status == "degraded":
             warnings.append(f"{title} encountered a retrieval or AI generation error during this run.")
@@ -554,6 +560,7 @@ def export_cli(formatter: OutputFormatter) -> None:
         f"(verdict: {record.verdict}, date: {record.created_at})…"
     )
 
-    out_path = Path(args.output) if args.output else default_output_path(symbol, formatter)
+    # Named after the report actually exported: ``--id`` may point at another symbol.
+    out_path = Path(args.output) if args.output else default_output_path(record.symbol, formatter)
     formatter.write(record, out_path)
     print(f"✅ {formatter.format_label} saved to {out_path}")

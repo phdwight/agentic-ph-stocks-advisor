@@ -221,7 +221,7 @@ def _make_specialist_node(
         try:
             agent = agent_class(llm)
             data = agent.fetch(state["symbol"])
-        except EmptyAgentDataError:
+        except EmptyAgentDataError as exc:
             # No data exists for this dimension (e.g. a stock that pays no
             # dividends). That is information, not a failure — continue with
             # a placeholder so the report can state the gap; the dimension
@@ -231,7 +231,7 @@ def _make_specialist_node(
                 agent_class.__name__,
                 state["symbol"],
             )
-            fallback = _fallback_analysis(state_key, state["symbol"], transient=False)
+            fallback = _fallback_analysis(state_key, state["symbol"], transient=exc.outage)
             _publish_agent_done()
             return {state_key: fallback, "data_gaps": [state_key]}  # type: ignore[return-value]
         except Exception as exc:
@@ -361,6 +361,22 @@ def _make_consolidate_node(
         if len(set(gaps)) >= len(AGENT_REGISTRY):
             return {  # type: ignore[return-value]
                 "error": (f"No specialist agent could produce data for {state['symbol']} — analysis aborted.")
+            }
+
+        # No verdict without a price: when even the current price could not be
+        # fetched, the market-data sources are down and whatever the other
+        # agents returned is not enough to judge the stock on.
+        # The exception is a suspended stock: it may have no last price at all,
+        # and the report (capped at AVOID) is exactly what its reader needs.
+        price = state.get("price_analysis")
+        controversy = state.get("controversy_analysis")
+        suspended = bool((price and price.data.is_suspended) or (controversy and controversy.data.is_suspended))
+        if not suspended and (price is None or price.data.current_price <= 0):
+            return {  # type: ignore[return-value]
+                "error": (
+                    f"Market data for {state['symbol']} is temporarily unavailable — "
+                    "no current price could be retrieved. Please try again in a moment."
+                )
             }
 
         if task_id:
