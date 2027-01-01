@@ -31,6 +31,10 @@ PORTFOLIO_INFLIGHT_PREFIX = "portfolio:inflight:"
 PORTFOLIO_CHAIN_PREFIX = "portfolio:chain:"
 INFLIGHT_TTL = 10 * 60  # 10 minutes
 
+# Shown for failures that are not the user's to fix. The exception text itself
+# (host names, SQL, file paths) belongs in the log, not in a browser.
+UNEXPECTED_FAILURE_MESSAGE = "Analysis failed unexpectedly. Please try again in a moment."
+
 
 @dataclass(frozen=True)
 class WebDeps:

@@ -21,6 +21,7 @@ from ph_stocks_advisor.infra.repository import ReportStore
 from ph_stocks_advisor.web.auth import get_current_user, is_elevated_user, login_required
 from ph_stocks_advisor.web.rate_limit import next_quota_reset, quota_reset_label
 from ph_stocks_advisor.web.runtime import (
+    UNEXPECTED_FAILURE_MESSAGE,
     WebDeps,
     claim_base_inflight,
     clear_base_inflight,
@@ -123,9 +124,11 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
         """Check for a fresh cached report; dispatch to Celery if stale/missing."""
         from ph_stocks_advisor.web.tasks import analyse_stock
 
-        symbol = normalize_symbol(request.form.get("symbol"))
+        raw_symbol = (request.form.get("symbol") or "").strip()
+        symbol = normalize_symbol(raw_symbol)
         if not symbol:
-            return jsonify({"error": "Symbol is required"}), 400
+            message = "Enter a valid stock symbol (letters and digits only)." if raw_symbol else "Symbol is required"
+            return jsonify({"error": message}), 400
 
         refresh_stale = (request.form.get("refresh_stale") or "").strip().lower() in ("1", "true", "yes")
         settings = deps.get_settings()
@@ -241,7 +244,7 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
                     503,
                 )
 
-        # Claim the in-flight dedup lock atomically (scoped for BYOK runs).
+        # The in-flight dedup lock (scoped for BYOK runs).
         r = deps.get_redis()
         my_task_id = str(uuid.uuid4())
         inflight_scope = inflight_scope_for_analysis(
@@ -249,35 +252,33 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
             key_owner=owner_id if active_byok_provider is not None else None,
             expected_provider=active_byok_provider,
         )
-        if not claim_base_inflight(r, inflight_scope, my_task_id):
-            existing_task_id = get_base_inflight(r, inflight_scope)
-            if existing_task_id:
-                logger.info(
-                    "In-flight analysis found for %s (task %s), joining.",
-                    symbol,
-                    existing_task_id,
-                )
-                _track_user_symbol(deps, user, symbol)
-                joined_payload: dict[str, object] = {
-                    "status": "joined",
-                    "symbol": symbol,
-                    "task_id": existing_task_id,
-                }
-                if had_stale_report:
-                    joined_payload["stale_refresh"] = True
-                return jsonify(joined_payload)
-            finished = repo.get_latest_by_symbol(symbol)
-            if finished and finished.id:
-                return jsonify({"status": "cached", "symbol": symbol, "report_id": finished.id})
-            return jsonify({"error": f"{symbol} just finished processing — please try again."}), 409
 
-        # Per-user daily rate limit (elevated and BYOK users are exempt).
+        def _join(existing_task_id: str):
+            logger.info("In-flight analysis found for %s (task %s), joining.", symbol, existing_task_id)
+            _track_user_symbol(deps, user, symbol)
+            joined_payload: dict[str, object] = {
+                "status": "joined",
+                "symbol": symbol,
+                "task_id": existing_task_id,
+            }
+            if had_stale_report:
+                joined_payload["stale_refresh"] = True
+            return jsonify(joined_payload)
+
+        # Joining a run that is already in flight is free.
+        running_task_id = get_base_inflight(r, inflight_scope)
+        if running_task_id:
+            return _join(running_task_id)
+
+        # Per-user daily rate limit (elevated and BYOK users are exempt). It is
+        # checked BEFORE the lock is claimed: a request that is then refused
+        # must never hold the lock, even briefly, or another user could "join"
+        # a task id that is never dispatched.
         user_id = (user or {}).get("email", "anonymous")
         bypass_quota = is_elevated or (active_byok_provider is not None)
         if not bypass_quota:
             allowed, count = deps.reserve_quota(r, user_id, settings.daily_analysis_limit)
             if not allowed:
-                clear_base_inflight(r, inflight_scope, my_task_id)
                 if refresh_stale and record is not None:
                     logger.info(
                         "User %s at daily analysis limit (%d/%d); serving stale report for %s.",
@@ -317,13 +318,30 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
             task_kwargs["key_owner"] = owner_id
             task_kwargs["expected_provider"] = active_byok_provider
 
+        # Claim the lock and dispatch. Whatever goes wrong from here on, the
+        # lock and the quota slot taken above are given back.
+        claimed = False
         try:
-            analyse_stock.apply_async(args=[symbol], kwargs=task_kwargs, task_id=my_task_id)
+            claimed = claim_base_inflight(r, inflight_scope, my_task_id)
+            if claimed:
+                analyse_stock.apply_async(args=[symbol], kwargs=task_kwargs, task_id=my_task_id)
         except Exception:
             clear_base_inflight(r, inflight_scope, my_task_id)
             if not bypass_quota:
                 deps.release_quota(r, user_id)
             raise
+
+        if not claimed:
+            # Someone else claimed it between the check above and our claim.
+            if not bypass_quota:
+                deps.release_quota(r, user_id)
+            running_task_id = get_base_inflight(r, inflight_scope)
+            if running_task_id:
+                return _join(running_task_id)
+            finished = repo.get_latest_by_symbol(symbol)
+            if finished and finished.id:
+                return jsonify({"status": "cached", "symbol": symbol, "report_id": finished.id})
+            return jsonify({"error": f"{symbol} just finished processing — please try again."}), 409
 
         register_base_inflight_task(r, inflight_scope, my_task_id)
         _track_user_symbol(deps, user, symbol)
@@ -376,7 +394,7 @@ def register_analysis_routes(app: Flask, deps: WebDeps) -> None:
                 {
                     "state": "FAILURE",
                     "done": True,
-                    "error": friendly or "Analysis failed unexpectedly. Please try again in a moment.",
+                    "error": friendly or UNEXPECTED_FAILURE_MESSAGE,
                 }
             )
 

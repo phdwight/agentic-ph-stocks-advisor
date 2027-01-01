@@ -20,6 +20,7 @@ import requests
 import ph_stocks_advisor.infra.config as cfg
 import ph_stocks_advisor.web.app as app_mod
 import ph_stocks_advisor.web.tasks as tasks_mod
+from ph_stocks_advisor.data.models import PriceAnalysis, StockPrice
 from ph_stocks_advisor.infra.llm_errors import AUTH_ERROR_MESSAGE, QUOTA_ERROR_MESSAGE, friendly_llm_error
 from ph_stocks_advisor.infra.repository import (
     ReportRecord,
@@ -1379,7 +1380,8 @@ def test_portfolio_chain_byok_cleanup_rl_release_redaction_and_stale_note(byok_e
         )
     assert published_errors
     assert "supersecretkey9999" not in published_errors[-1]
-    assert "[redacted-api-key]" in published_errors[-1]
+    # Everyone who joined the run sees this text: generic, not the exception's.
+    assert published_errors[-1] == "Analysis failed unexpectedly. Please try again in a moment."
     assert "supersecretkey9999" not in str(exc_info.value)
     assert "[redacted-api-key]" in str(exc_info.value)
 
@@ -1900,7 +1902,7 @@ def test_r2_portfolio_langfuse_redacted_log_get_redis_warning_and_link_error(byo
             expected_provider="openai",
         )
     assert "topsecret9999" not in err_res["error"]
-    assert "[redacted-api-key]" in err_res["error"]
+    assert err_res["error"] == "Analysis failed unexpectedly. Please try again in a moment."
     assert not any("topsecret9999" in rec.message for rec in caplog.records)
 
     # deps.get_redis() failure in POST /api/llm-keys logs WARNING.
@@ -2032,7 +2034,10 @@ def test_r3_workflow_redacts_error_logs_and_suppresses_tracebacks(caplog):
                 {"symbol": "TEL"}
             )
         with patch.object(wf, "ConsolidatorAgent", _ConsolidatorAuthAgent):
-            wf._make_consolidate_node(MagicMock(), user_key_provider="anthropic")({"symbol": "TEL"})
+            priced = PriceAnalysis(data=StockPrice(symbol="TEL", current_price=10.0), analysis="x")
+            wf._make_consolidate_node(MagicMock(), user_key_provider="anthropic")(
+                {"symbol": "TEL", "price_analysis": priced}
+            )
 
     secret_records = list(caplog.records)
     assert len(secret_records) == 5
@@ -3235,7 +3240,7 @@ def test_r9_consolidator_redaction_exception_group_friendly_error_stream_consume
             pg.save_user(UserRecord(oid="ms-1", name="U", email="u@c.com", provider="microsoft", tid=" tid-pg "))
             sql, params = cur.execute.call_args_list[0].args
             assert "COALESCE(users.tid, EXCLUDED.tid)" in sql
-            assert params[-1] == "tid-pg"
+            assert "tid-pg" in params
         finally:
             if not had_pg_mod:
                 sys.modules.pop(pg_mod_name, None)

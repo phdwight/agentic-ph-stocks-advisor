@@ -28,6 +28,8 @@ function enhanceReportSections() {
 function enhance52WeekRange(section) {
   const paragraphs = section.querySelectorAll("p");
   paragraphs.forEach((p) => {
+    // One bar per section: every bar is built from the same section-wide values.
+    if (section.querySelector(".range-bar-card")) return;
     const text = p.textContent;
 
     // Match patterns like "52-week low: ₱12.50" and "52-week high: ₱25.00"
@@ -170,14 +172,45 @@ function enhancePercentages(section) {
           /\b(above|up|gain\w*|rise\w*|rose|grew|grow\w*|increas\w*|higher|surge\w*|rall\w*|jump\w*|climb\w*|soar\w*)\b/;
         const hasExplicitSign = /^[+-]/.test(num.trim());
 
+        // Prefer the figure's own clause: in "up 12.8% overall with a
+        // drawdown of 30%" the word "drawdown" belongs to the second figure.
+        const at = plainIdx >= 0 ? plainIdx : 0;
+        const boundary = /[.;,:]|\b(?:with|but|while|whereas|although|though|despite|and)\b/g;
+        let clauseStart = ctxStart;
+        let clauseEnd = ctxEnd;
+        for (const m of plainText.substring(ctxStart, ctxEnd).matchAll(boundary)) {
+          const pos = ctxStart + m.index;
+          if (pos + m[0].length <= at) clauseStart = pos + m[0].length;
+          else if (pos >= at + match.length) { clauseEnd = pos; break; }
+        }
+        const clause = plainText.substring(clauseStart, clauseEnd);
+        const clauseNeg = negativeContext.test(clause);
+        const clausePos = positiveContext.test(clause);
+        // Both kinds of word in one clause ("dropped 8% from above ₱20"):
+        // the one nearest the figure decides.
+        const nearest = (re) => {
+          let best = Infinity;
+          for (const m of clause.matchAll(new RegExp(re.source, "g"))) {
+            const start = clauseStart + m.index;
+            const end = start + m[0].length;
+            best = Math.min(best, end <= at ? at - end : Math.max(0, start - (at + match.length)));
+          }
+          return best;
+        };
+        const tieNeg = clauseNeg && clausePos ? nearest(negativeContext) <= nearest(positiveContext) : null;
+        const isNegativeContext =
+          tieNeg !== null ? tieNeg : clauseNeg !== clausePos ? clauseNeg : negativeContext.test(surroundingText);
+        const isPositiveContext =
+          tieNeg !== null ? !tieNeg : clauseNeg !== clausePos ? clausePos : positiveContext.test(surroundingText);
+
         let sentiment;  // true = positive, false = negative, null = neutral
         if (hasExplicitSign) {
           // Explicit +/- prefix is authoritative — no context override.
           sentiment = value > 0 ? true : value < 0 ? false : null;
         } else if (value > 0) {
-          sentiment = negativeContext.test(surroundingText) ? false : true;
+          sentiment = isNegativeContext ? false : true;
         } else if (value < 0) {
-          sentiment = positiveContext.test(surroundingText) ? true : false;
+          sentiment = isPositiveContext ? true : false;
         } else {
           sentiment = null;
         }
@@ -278,7 +311,7 @@ function injectMovementTrendline() {
   });
   if (!body) return;
 
-  const chart = createTrendline(prices, grid?.dataset.reportDate || "");
+  const chart = createTrendline(prices, grid?.dataset.reportDate || "", body.clientWidth);
   if (!chart) return;
   body.insertBefore(chart, body.firstChild);
 }
@@ -287,7 +320,7 @@ function injectMovementTrendline() {
 // roughly one year ending at the report date, so horizontal position maps
 // linearly onto that year. Returns evenly-spaced month ticks with their
 // horizontal position (%) along the line.
-function buildMonthTicks(n, endDateStr) {
+function buildMonthTicks(n, endDateStr, plotWidth) {
   const end = endDateStr ? new Date(endDateStr) : null;
   if (!end || isNaN(end.getTime())) return [];
   const start = new Date(end.getFullYear() - 1, end.getMonth(), end.getDate());
@@ -295,7 +328,9 @@ function buildMonthTicks(n, endDateStr) {
   const dateAt = (frac) => new Date(start.getTime() + frac * span);
   const fmt = (m, withYear) =>
     m.toLocaleString("en-US", { month: "short" }) + (withYear ? " '" + String(m.getFullYear()).slice(2) : "");
-  const count = 7;
+  // Seven labels need about 45px each, and the plot is some 80px narrower
+  // than the card body measured here; anything tighter gets four.
+  const count = plotWidth && plotWidth < 400 ? 4 : 7;
   const ticks = [];
   for (let k = 0; k < count; k++) {
     const frac = k / (count - 1);
@@ -345,7 +380,7 @@ function fmtCompactDate(d) {
   );
 }
 
-function createTrendline(prices, reportDate) {
+function createTrendline(prices, reportDate, plotWidth) {
   const w = 520;
   const h = 96;
   const padX = 6;
@@ -524,7 +559,7 @@ function createTrendline(prices, reportDate) {
   container.className = totalSuspendedDays > 0 ? "trendline-card trendline-card-suspended" : "trendline-card";
 
   const sign = changePct >= 0 ? "+" : "";
-  const ticks = buildMonthTicks(prices.length, reportDate);
+  const ticks = buildMonthTicks(prices.length, reportDate, plotWidth);
   const xAxisHtml = ticks
     .map((t) => {
       const shift = t.pct <= 0 ? "0" : t.pct >= 100 ? "-100%" : "-50%";

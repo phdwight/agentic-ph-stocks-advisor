@@ -145,7 +145,7 @@ services:
             opentelemetry-instrumentation-logging || true
         fi
         exec opentelemetry-instrument celery -A ph_stocks_advisor.web.celery_app:celery_app worker \
-          --loglevel=info --concurrency=${CELERY_CONCURRENCY:-4} --pool=prefork
+          --loglevel=${LOG_LEVEL:-info} --concurrency=${CELERY_CONCURRENCY:-4} --pool=prefork
     depends_on:
       otel-collector:
         condition: service_started

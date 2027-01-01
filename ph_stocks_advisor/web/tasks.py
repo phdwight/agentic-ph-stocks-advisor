@@ -15,6 +15,7 @@ import logging
 
 from ph_stocks_advisor.web.celery_app import celery_app
 from ph_stocks_advisor.web.runtime import (
+    UNEXPECTED_FAILURE_MESSAGE,
     clear_base_inflight,
     clear_portfolio_inflight,
     inflight_scope_for_analysis,
@@ -206,12 +207,13 @@ def analyse_stock(
         raw_msg = str(exc)
         redacted_msg = redact_api_keys(raw_msg)
         friendly = friendly_llm_error(exc, user_key_provider=active_provider)
-        safe_err = friendly or redacted_msg
-        publish_progress(task_id, STEP_SAVING, done=True, error=safe_err)
+        # Everyone who joined this run sees the published text, so it is
+        # either a message written for users or the generic one.
+        publish_progress(task_id, STEP_SAVING, done=True, error=friendly or UNEXPECTED_FAILURE_MESSAGE)
         if active_provider is not None and friendly is not None:
             return {"symbol": symbol, "error": friendly}
         if exception_contains_api_key(exc):
-            raise RuntimeError(safe_err) from None
+            raise RuntimeError(friendly or redacted_msg) from None
         raise
     finally:
         # Always clear the inflight dedup lock so a new analysis can run
@@ -312,6 +314,9 @@ def portfolio_analyse_stock(
             current_price=current_price,
             base_report=record.summary or "",
             sentiment_context=getattr(record, "sentiment_section", "") or "",
+            verdict=record.verdict or "",
+            score=record.score,
+            report_warnings=list(getattr(record, "warnings", None) or []),
             user_id=user_id,
             session_id=task_id,
             byok_provider=active_provider,
@@ -346,8 +351,8 @@ def portfolio_analyse_stock(
 
         redacted_msg = redact_api_keys(str(exc))
         logger.error("Portfolio analysis failed for %s: %s", symbol, redacted_msg)
-        safe_err = friendly_llm_error(exc, user_key_provider=active_provider) or redacted_msg
-        return {"symbol": symbol, "error": safe_err}
+        friendly = friendly_llm_error(exc, user_key_provider=active_provider)
+        return {"symbol": symbol, "error": friendly or UNEXPECTED_FAILURE_MESSAGE}
     finally:
         # Clear the portfolio in-flight lock so the page shows the
         # result instead of the spinner on the next load.

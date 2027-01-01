@@ -440,6 +440,7 @@ def google_callback():
                 name=user_dict["name"],
                 email=user_dict["email"],
                 provider="google",
+                email_verified=user_dict.get("email_verified"),
             )
         )
         # Read back user_type from DB (may have been set to elevated
@@ -448,6 +449,11 @@ def google_callback():
         db_user = repo.get_user(user_dict["oid"])
         if db_user:
             user_dict["user_type"] = db_user.user_type
+        # Keys saved while this account was signed in to by passkey used to be
+        # filed under its id, not its email.
+        from ph_stocks_advisor.infra.user_keys import carry_over_saved_keys
+
+        carry_over_saved_keys(repo, user_dict)
     except Exception:
         logger.exception("Failed to persist user record")
 

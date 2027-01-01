@@ -37,6 +37,10 @@ console.log((el.innerHTML.match(/pct-badge-(pos|neg)/) || ["", ""])[1]);
         ("moved −5.2% today", "neg"),  # typographic minus
         ("a gain of +4.1%", "pos"),
         ("16% below its high", "neg"),
+        ("dropped sharply, losing 12%", "neg"),
+        ("The stock dropped 8% from above ₱20.", "neg"),  # both words: the nearest decides
+        ("It rallied 18% after a selloff.", "pos"),
+        ("up 12.8% overall with a drawdown that was mild", "pos"),  # "drawdown" is another clause
         ("margin of 5-7%", ""),
         ("from 5% – 7%", ""),
         ("5 to 7%", ""),

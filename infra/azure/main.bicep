@@ -376,7 +376,7 @@ var secrets = [
   { name: 'anthropic-api-key', value: empty(anthropicApiKey) ? 'NOTSET' : anthropicApiKey }
   { name: 'zeptomail-api-key', value: empty(zeptomailApiKey) ? 'NOTSET' : zeptomailApiKey }
   { name: 'tavily-api-key', value: empty(tavilyApiKey) ? 'NOTSET' : tavilyApiKey }
-  { name: 'postgres-dsn', value: 'postgresql://${pgAdminUser}:${pgAdminPassword}@${pgServer.properties.fullyQualifiedDomainName}:5432/${pgDatabaseName}?sslmode=require' }
+  { name: 'postgres-dsn', value: 'postgresql://${uriComponent(pgAdminUser)}:${uriComponent(pgAdminPassword)}@${pgServer.properties.fullyQualifiedDomainName}:5432/${pgDatabaseName}?sslmode=require' }
   { name: 'redis-url', value: redisInternalUrl }
   { name: 'langfuse-public-key', value: empty(langfusePublicKey) ? 'NOTSET' : langfusePublicKey }
   { name: 'langfuse-secret-key', value: empty(langfuseSecretKey) ? 'NOTSET' : langfuseSecretKey }

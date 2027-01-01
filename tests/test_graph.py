@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import ph_stocks_advisor.graph.workflow as workflow_mod
+from ph_stocks_advisor.agents.specialists import EmptyAgentDataError
 from ph_stocks_advisor.data.models import (
     ControversyAnalysis,
     ControversyInfo,
@@ -200,8 +203,6 @@ class TestGracefulDegradation:
 
     def test_empty_dividend_data_continues_and_reports_gap(self):
         """A ticker without dividends completes with the gap recorded."""
-        from ph_stocks_advisor.agents.specialists import EmptyAgentDataError
-
         registry = self._registry_with_failing({"DividendAgent"}, EmptyAgentDataError("DividendAgent", "TEL"))
         MockConsolidator = self._consolidator_returning()
         mock_llm = MagicMock()
@@ -287,6 +288,61 @@ class TestGracefulDegradation:
         assert advisor_state.data_gaps == ["movement_analysis"]
         assert advisor_state.movement_analysis.data.monthly_prices == trend
         assert "NARRATIVE UNAVAILABLE" in advisor_state.movement_analysis.analysis
+
+    def test_no_verdict_is_given_without_a_price(self):
+        """With the market-data sources down, the news-only agents must not carry a BUY."""
+        registry = self._registry_with_failing(
+            {"PriceAgent", "DividendAgent", "MovementAgent", "ValuationAgent"},
+            EmptyAgentDataError("agent", "TEL", outage=True),
+        )
+        MockConsolidator = self._consolidator_returning()
+
+        with (
+            patch.object(workflow_mod, "AGENT_REGISTRY", registry),
+            patch.object(workflow_mod, "ConsolidatorAgent", MockConsolidator),
+            patch.object(workflow_mod, "validate_symbol", return_value="TEL"),
+        ):
+            result = run_analysis("TEL", llm=MagicMock(), mini_llm=MagicMock())
+
+        assert result.get("final_report") is None
+        assert "temporarily unavailable" in result["error"]
+        MockConsolidator.return_value.run.assert_not_called()
+
+    def test_suspended_stock_without_a_last_price_still_gets_its_report(self):
+        """The no-price guard is for outages; a suspended stock may simply have no price."""
+        registry = self._registry_with_failing({"PriceAgent"}, EmptyAgentDataError("agent", "TEL", outage=True))
+        for index, (node, key, _agent) in enumerate(registry):
+            if key == "controversy_analysis":
+                halted = ControversyInfo(symbol="TEL", is_suspended=True, trading_status="Suspended")
+                registry[index] = (node, key, _mock_specialist("ControversyAgent", ControversyAnalysis, halted))
+        MockConsolidator = self._consolidator_returning()
+
+        with (
+            patch.object(workflow_mod, "AGENT_REGISTRY", registry),
+            patch.object(workflow_mod, "ConsolidatorAgent", MockConsolidator),
+            patch.object(workflow_mod, "validate_symbol", return_value="TEL"),
+        ):
+            result = run_analysis("TEL", llm=MagicMock(), mini_llm=MagicMock())
+
+        assert result.get("error") is None
+        MockConsolidator.return_value.run.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("outage", "wording"), [(True, "temporary error"), (False, "usually means the stock does not pay dividends")]
+    )
+    def test_an_outage_is_not_reported_as_no_dividends(self, outage, wording):
+        registry = self._registry_with_failing({"DividendAgent"}, EmptyAgentDataError("agent", "TEL", outage=outage))
+        MockConsolidator = self._consolidator_returning()
+
+        with (
+            patch.object(workflow_mod, "AGENT_REGISTRY", registry),
+            patch.object(workflow_mod, "ConsolidatorAgent", MockConsolidator),
+            patch.object(workflow_mod, "validate_symbol", return_value="TEL"),
+        ):
+            run_analysis("TEL", llm=MagicMock(), mini_llm=MagicMock())
+
+        advisor_state = MockConsolidator.return_value.run.call_args[0][0]
+        assert wording in advisor_state.dividend_analysis.analysis
 
     def test_all_agents_failing_aborts(self):
         """Systemic failure (every dimension gone) must still abort — there

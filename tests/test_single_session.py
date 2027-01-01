@@ -545,6 +545,118 @@ def test_passkey_login_complete_and_register_complete_evict_prior_device(auth_ap
     assert device_c.get("/auth/passkey/list").status_code == 200
 
 
+def _passkey_login(client, monkeypatch, credential_id: str) -> None:
+    hdr = _csrf(client)
+    with client.session_transaction() as sess:
+        sess["pk_auth_chal"] = "Y2hhbGxlbmdl"
+    monkeypatch.setattr(
+        "ph_stocks_advisor.web.passkey.verify_authentication_response", lambda **_kw: MagicMock(new_sign_count=2)
+    )
+    assert client.post("/auth/passkey/login/complete", json={"id": credential_id}, headers=hdr).status_code == 200
+
+
+@pytest.mark.parametrize("provider", ["google-unverified", "google-verified", "microsoft"])
+def test_passkey_added_to_an_oauth_account_shares_its_single_session(auth_app, monkeypatch, provider):
+    """The two sign-in methods of ONE account disagree on whether its email is
+    verified; they must still evict each other."""
+    from ph_stocks_advisor.infra.config import get_repository
+
+    def _oauth(client) -> None:
+        if provider == "microsoft":
+            _sign_in_via_entra(client, "both@example.com", oid="acct-1")
+        else:
+            _sign_in_via_google(client, "both@example.com", sub="acct-1", email_verified=provider == "google-verified")
+
+    oauth_device = auth_app.test_client()
+    _oauth(oauth_device)
+    get_repository().add_webauthn_credential(
+        WebAuthnCredentialRecord(
+            credential_id="cred-both", user_oid="acct-1", public_key="cHVibGljLWtleQ", sign_count=1, transports=[]
+        )
+    )
+
+    passkey_device = auth_app.test_client()
+    _passkey_login(passkey_device, monkeypatch, "cred-both")
+    assert passkey_device.get("/auth/passkey/list").status_code == 200
+    assert oauth_device.get("/auth/passkey/list").status_code == 401
+
+    _oauth(oauth_device)
+    assert oauth_device.get("/auth/passkey/list").status_code == 200
+    assert passkey_device.get("/auth/passkey/list").status_code == 401
+
+
+def test_keys_saved_under_the_old_owner_id_follow_the_account(auth_app, monkeypatch):
+    """Before the verified flag was stored, a Google account's passkey sessions filed keys under ``oid:<sub>``."""
+    from ph_stocks_advisor.infra.config import get_repository
+    from ph_stocks_advisor.infra.repository import UserLlmKeyRecord
+
+    repo = get_repository()
+    repo.save_user_llm_key(UserLlmKeyRecord("oid:acct-3", "openai", "v1:ciphertext", "sk-…abcd"), activate=True)
+
+    _sign_in_via_google(auth_app.test_client(), "moved@example.com", sub="acct-3", email_verified=True)
+
+    assert repo.get_active_user_llm_provider("moved@example.com") == "openai"
+    assert repo.get_user_llm_key("moved@example.com", "openai").encrypted_key == "v1:ciphertext"  # type: ignore[union-attr]
+    assert repo.list_user_llm_keys("oid:acct-3") == []
+
+
+def test_account_record_written_by_the_same_kind_of_session_never_evicts(auth_app, mail):
+    """After a rollback the account-id record can be older than the email record; it must be ignored."""
+    from ph_stocks_advisor.web import session_guard
+
+    device = auth_app.test_client()
+    _sign_in_via_email_otp(device, mail, "rollback@example.com")
+    with device.session_transaction() as sess:
+        user = dict(sess["user"])
+    primary = session_guard.canonical_user_key(user)
+    account = session_guard._account_key(user, primary)
+    assert account is not None
+    with auth_app.test_request_context():
+        stale = {"token": "older-token", "sid": None, "store_id": None, "key": primary}
+        session_guard._swap_active_record(account, stale)
+    assert device.get("/auth/passkey/list").status_code == 200
+
+
+def test_session_evicted_by_another_sign_in_method_does_not_come_back(auth_app, monkeypatch):
+    from ph_stocks_advisor.infra.config import get_repository
+
+    oauth_device = auth_app.test_client()
+    _sign_in_via_entra(oauth_device, "back@example.com", oid="acct-4")
+    get_repository().add_webauthn_credential(
+        WebAuthnCredentialRecord(
+            credential_id="cred-back", user_oid="acct-4", public_key="cHVibGljLWtleQ", sign_count=1, transports=[]
+        )
+    )
+    passkey_device = auth_app.test_client()
+    _passkey_login(passkey_device, monkeypatch, "cred-back")
+    assert passkey_device.get("/auth/logout").status_code in (200, 302)
+    assert oauth_device.get("/auth/passkey/list").status_code == 401
+
+
+def test_google_account_keeps_its_saved_keys_when_signing_in_by_passkey(auth_app, monkeypatch):
+    """Saved BYOK keys are filed under the key owner, which must not depend on the sign-in method."""
+    from ph_stocks_advisor.infra.config import get_repository
+    from ph_stocks_advisor.infra.user_keys import user_key_owner
+
+    def _owner(client) -> str | None:
+        with client.session_transaction() as sess:
+            return user_key_owner(sess["user"])
+
+    google_device = auth_app.test_client()
+    _sign_in_via_google(google_device, "keys@example.com", sub="acct-2", email_verified=True)
+    assert get_repository().get_user("acct-2").email_verified is True  # type: ignore[union-attr]
+    get_repository().add_webauthn_credential(
+        WebAuthnCredentialRecord(
+            credential_id="cred-keys", user_oid="acct-2", public_key="cHVibGljLWtleQ", sign_count=1, transports=[]
+        )
+    )
+    owner = _owner(google_device)
+
+    passkey_device = auth_app.test_client()
+    _passkey_login(passkey_device, monkeypatch, "cred-keys")
+    assert _owner(passkey_device) == owner == "keys@example.com"
+
+
 # ---------------------------------------------------------------------------
 # SSE /stream/<task_id> mid-stream eviction
 # ---------------------------------------------------------------------------
@@ -748,4 +860,5 @@ def test_per_request_cache_avoids_duplicate_redis_gets(auth_app, mail, monkeypat
     resp = device.get("/")
     assert resp.status_code == 200
     active_gets = [k for k in fake_redis.get_calls if k.startswith("auth:active_session:")]
-    assert len(active_gets) == 1
+    # One read per record (email key and account key), however often the user is looked up.
+    assert len(active_gets) == len(set(active_gets)) == 2

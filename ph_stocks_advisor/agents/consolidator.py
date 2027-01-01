@@ -366,13 +366,12 @@ class ConsolidatorAgent:
         # --- 1. Structured verdict line (most reliable) ---
         # Matches:  **Verdict: NOT BUY**  |  **Verdict:** NOT BUY
         #           Verdict: NOT BUY      |  **Verdict: BUY**
-        structured = re.search(
-            r"\*{0,2}Verdict:?\*{0,2}\s*(NOT\s+BUY|BUY)",
-            text,
-            re.IGNORECASE,
-        )
+        # The colon and the same-line label are required, and the LAST such
+        # line wins: "Why This Verdict\n\nBuyers pay…" is a heading followed
+        # by prose, not a verdict.
+        structured = re.findall(r"\bverdict[*_ \t]*:[*_ \t]*(NOT[ \t]+BUY|BUY)\b", text, re.IGNORECASE)
         if structured:
-            return Verdict.NOT_BUY if "NOT" in structured.group(1).upper() else Verdict.BUY
+            return Verdict.NOT_BUY if "NOT" in structured[-1].upper() else Verdict.BUY
 
         # --- 2. Word-boundary fallback (handles free-form text) ---
         # Search backwards by scanning all matches and taking the last one.

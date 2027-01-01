@@ -35,7 +35,7 @@ jobs:
         run: uv python install ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
-        run: uv sync --dev --extra dev
+        run: uv sync --dev --extra dev --extra postgres
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -64,7 +64,7 @@ jobs:
         run: uv python install ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
-        run: uv sync --dev --extra dev
+        run: uv sync --dev --extra dev --extra postgres
 
       - name: Run unit tests
         run: uv run pytest tests/ -v -m "not integration" --tb=short
@@ -89,7 +89,7 @@ jobs:
         run: uv python install ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
-        run: uv sync --dev --extra dev
+        run: uv sync --dev --extra dev --extra postgres
 
       - name: Run integration tests
         run: |

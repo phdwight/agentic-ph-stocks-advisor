@@ -28,11 +28,14 @@ def _reset_logging():
     don't leak ``configure_logging`` side-effects into the rest of the
     suite."""
     root = logging.getLogger()
+    app_logger = logging.getLogger("ph_stocks_advisor")
     saved_handlers = root.handlers[:]
     saved_level = root.level
+    saved_app_level = app_logger.level  # the Celery logging hook sets this one too
     yield
     root.handlers[:] = saved_handlers
     root.setLevel(saved_level)
+    app_logger.setLevel(saved_app_level)
 
 
 def _capture_root_output() -> tuple[io.StringIO, logging.Handler]:

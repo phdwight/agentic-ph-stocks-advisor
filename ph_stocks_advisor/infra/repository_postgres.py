@@ -307,8 +307,8 @@ class PostgresReportRepository(AbstractReportRepository):
                 cur.execute(
                     """
                     INSERT INTO users (oid, name, email, provider, user_type, created_at, last_login_at,
-                                       disclaimer_version, disclaimer_accepted_at, tid)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                       disclaimer_version, disclaimer_accepted_at, tid, email_verified)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (oid) DO UPDATE SET
                         name          = EXCLUDED.name,
                         email         = EXCLUDED.email,
@@ -320,7 +320,10 @@ class PostgresReportRepository(AbstractReportRepository):
                         disclaimer_accepted_at = COALESCE(
                             users.disclaimer_accepted_at, EXCLUDED.disclaimer_accepted_at
                         ),
-                        tid                    = COALESCE(users.tid, EXCLUDED.tid)
+                        tid                    = COALESCE(users.tid, EXCLUDED.tid),
+                        -- The provider's newest answer wins; a sign-in that
+                        -- carries none leaves the stored one alone.
+                        email_verified         = COALESCE(EXCLUDED.email_verified, users.email_verified)
                     """,
                     (
                         user.oid,
@@ -333,6 +336,7 @@ class PostgresReportRepository(AbstractReportRepository):
                         user.disclaimer_version,
                         user.disclaimer_accepted_at,
                         tid_val,
+                        user.email_verified,
                     ),
                 )
             conn.commit()

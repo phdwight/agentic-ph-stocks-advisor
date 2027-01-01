@@ -14,7 +14,9 @@ on:
 
 concurrency:
   group: cicd-main-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull requests: cancelling a push to main could stop a release after
+  # its tag was pushed but before its image was built.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   PYTHON_VERSION: "3.14"
@@ -37,7 +39,7 @@ jobs:
         run: uv python install ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
-        run: uv sync --dev --extra dev
+        run: uv sync --dev --extra dev --extra postgres
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -66,7 +68,7 @@ jobs:
         run: uv python install ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
-        run: uv sync --dev --extra dev
+        run: uv sync --dev --extra dev --extra postgres
 
       - name: Run unit tests
         run: uv run pytest tests/ -v -m "not integration" --tb=short
@@ -90,7 +92,7 @@ jobs:
         run: uv python install ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
-        run: uv sync --dev --extra dev
+        run: uv sync --dev --extra dev --extra postgres
 
       - name: Run integration tests
         run: |
@@ -169,6 +171,19 @@ jobs:
         id: next
         run: |
           set -euo pipefail
+          # A re-run of this workflow must reuse the tag its first attempt put
+          # on this commit, not mint a second version for the same code.
+          existing=$(git tag --points-at "${{ github.sha }}" -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1)
+          if [ -n "$existing" ]; then
+            echo "commit already tagged $existing — reusing it"
+            {
+              echo "version=${existing#v}"
+              echo "tag=$existing"
+              echo "sha=${{ github.sha }}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           # Floor: the committed pyproject.toml version (seeds the first
           # release, and lets a human request a minor/major bump).
           floor=$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' pyproject.toml)
@@ -224,13 +239,15 @@ jobs:
     name: Build & Push Images
     runs-on: ubuntu-latest
     needs: [quality, unit-tests, integration-tests, changes, bump]
-    # Runs when the tests passed and bump either succeeded or was skipped
-    # (PR, manual dispatch) — never blocked by a skipped bump.
+    # Runs only when every test job passed and the version tag exists. A
+    # skipped bump here means a test job failed: publishing then would push an
+    # untagged, unversioned :latest.
     if: >
       !cancelled()
       && needs.quality.result == 'success'
       && needs.unit-tests.result == 'success'
-      && (needs.bump.result == 'success' || needs.bump.result == 'skipped')
+      && needs.integration-tests.result == 'success'
+      && needs.bump.result == 'success'
       && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.changes.outputs.app == 'true'
     permissions:
@@ -344,12 +361,11 @@ jobs:
     name: Deploy to Azure
     runs-on: ubuntu-latest
     needs: [quality, unit-tests, integration-tests, changes]
-    # Only run when an image input or the prod compose changed — skip
-    # docs/test-only merges.
+    # Only run when an image input changed — skip docs/test-only merges, and
+    # changes to docker-compose.prod.yml, which Azure does not use.
     if: >
       github.event_name == 'push' && github.ref == 'refs/heads/main'
-      && (needs.changes.outputs.app == 'true'
-          || needs.changes.outputs.deploy == 'true')
+      && needs.changes.outputs.app == 'true'
     environment: azure
     steps:
       - name: Check Azure secrets
@@ -389,14 +405,18 @@ jobs:
     needs: [quality, unit-tests, integration-tests, changes, build-images]
     # build-images may be skipped when nothing image-related changed; deploy
     # only when an image was actually rebuilt/pushed or the prod compose file
-    # changed, and never when a required gate failed.
+    # changed, and never when a required gate or the image build failed. (A
+    # skipped build with app changes means the version bump failed.)
     if: >
       !cancelled()
       && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.quality.result == 'success'
       && needs.unit-tests.result == 'success'
       && needs.integration-tests.result == 'success'
-      && (needs.build-images.result == 'success' || needs.changes.outputs.deploy == 'true')
+      && (needs.build-images.result == 'success'
+          || (needs.build-images.result == 'skipped'
+              && needs.changes.outputs.app != 'true'
+              && needs.changes.outputs.deploy == 'true'))
     environment: production
     steps:
       - name: Check SSH secrets
@@ -419,6 +439,12 @@ jobs:
           script: |
             set -euo pipefail
             cd ${{ vars.DEPLOY_PATH || '~/ph-stocks-advisor' }}
+
+            # The host has no checkout, so a change to the compose file would
+            # otherwise never reach it.
+            echo "▸ Updating docker-compose.prod.yml …"
+            curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/docker-compose.prod.yml" -o docker-compose.prod.yml.new
+            mv docker-compose.prod.yml.new docker-compose.prod.yml
 
             echo "▸ Pulling pre-built images from GHCR …"
             docker compose -f docker-compose.prod.yml pull

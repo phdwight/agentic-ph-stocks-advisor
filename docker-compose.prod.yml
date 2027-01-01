@@ -216,7 +216,7 @@ services:
       - ./output:/app/output
     restart: unless-stopped
     entrypoint: ["celery"]
-    command: ["-A", "ph_stocks_advisor.web.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=${CELERY_CONCURRENCY:-4}", "--pool=prefork"]
+    command: ["-A", "ph_stocks_advisor.web.celery_app:celery_app", "worker", "--loglevel=${LOG_LEVEL:-info}", "--concurrency=${CELERY_CONCURRENCY:-4}", "--pool=prefork"]
 
   # ── Adminer (database admin UI) ────────────────────────────────────────────
   # Log in with the Postgres credentials: System=PostgreSQL, Server=db,

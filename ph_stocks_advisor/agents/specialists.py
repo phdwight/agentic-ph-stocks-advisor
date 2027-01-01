@@ -31,7 +31,9 @@ from ph_stocks_advisor.agents.prompts import (
     VALUATION_ANALYSIS_PROMPT,
 )
 from ph_stocks_advisor.data.models import (
+    NO_NEWS_PREFIX,
     ControversyAnalysis,
+    ControversyInfo,
     DividendAnalysis,
     DividendInfo,
     FairValueEstimate,
@@ -39,6 +41,7 @@ from ph_stocks_advisor.data.models import (
     PriceAnalysis,
     PriceMovement,
     SentimentAnalysis,
+    SentimentInfo,
     StockPrice,
     ValuationAnalysis,
 )
@@ -66,9 +69,12 @@ class EmptyAgentDataError(RuntimeError):
     a low-quality report.
     """
 
-    def __init__(self, agent_name: str, symbol: str) -> None:
+    def __init__(self, agent_name: str, symbol: str, *, outage: bool = False) -> None:
         self.agent_name = agent_name
         self.symbol = symbol
+        # True when "empty" means the sources could not be reached, rather
+        # than that nothing exists (e.g. a stock that pays no dividends).
+        self.outage = outage
         super().__init__(
             f"{agent_name} returned an empty data object for symbol '{symbol}'. "
             "Aborting analysis — upstream data source produced no usable signal."
@@ -126,6 +132,17 @@ def _is_empty_price_movement(data: PriceMovement) -> bool:
     )
 
 
+def _is_empty_controversy(data: ControversyInfo) -> bool:
+    """Nothing was checked: no price history to scan, no suspension notice and no news."""
+    has_news = bool(data.recent_news_summary) and not data.recent_news_summary.startswith(NO_NEWS_PREFIX)
+    return not (data.price_history_available or data.is_suspended or data.sudden_spikes or has_news or data.web_news)
+
+
+def _is_empty_sentiment(data: SentimentInfo) -> bool:
+    """No macro context at all: no news, no rates and no exchange rate."""
+    return not (data.global_events_news or data.bsp_rate or data.peso_usd_rate)
+
+
 def _invoke_llm(llm: BaseChatModel, prompt: str) -> str:
     """Invoke the LLM with a single human message and return its text.
 
@@ -169,11 +186,19 @@ class SpecialistAgent:
         """Whether *data* carries no usable signal (subclass hook)."""
         return False
 
+    def _empty_means_outage(self, data) -> bool:
+        """Whether an empty payload means "could not be retrieved" (subclass hook).
+
+        Every listed stock has a price, a price history and a valuation, so by
+        default an empty payload can only mean the sources did not answer.
+        """
+        return True
+
     def fetch(self, symbol: str):
         """Retrieve the dimension's data, raising ``EmptyAgentDataError`` on no signal."""
         data = self._fetch(symbol)
         if self._is_empty(data):
-            raise EmptyAgentDataError(self.agent_name, symbol)
+            raise EmptyAgentDataError(self.agent_name, symbol, outage=self._empty_means_outage(data))
         return data
 
     def wrap(self, data, analysis: str):
@@ -218,6 +243,10 @@ class DividendAgent(SpecialistAgent):
     def _fetch(self, symbol: str) -> DividendInfo:
         return fetch_dividend_info(symbol)
 
+    def _empty_means_outage(self, data) -> bool:
+        # With the source reachable, no dividend data means the stock pays none.
+        return bool(data.source_unavailable)
+
     def _is_empty(self, data) -> bool:
         return _is_empty_dividend_info(data)
 
@@ -260,6 +289,9 @@ class ControversyAgent(SpecialistAgent):
     def _fetch(self, symbol: str):
         return fetch_controversy_info(symbol)
 
+    def _is_empty(self, data) -> bool:
+        return _is_empty_controversy(data)
+
 
 class SentimentAgent(SpecialistAgent):
     """Analyses global events and macro-level sentiment.
@@ -275,3 +307,6 @@ class SentimentAgent(SpecialistAgent):
 
     def _fetch(self, symbol: str):
         return fetch_sentiment_info(symbol)
+
+    def _is_empty(self, data) -> bool:
+        return _is_empty_sentiment(data)

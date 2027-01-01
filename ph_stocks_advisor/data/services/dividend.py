@@ -162,8 +162,10 @@ def fetch_dividend_info(symbol: str) -> DividendInfo:
             dividend_announcements = fetch_company_dividend_announcements(symbol)
             if dividend_announcements:
                 declared_dividends = "; ".join(f"{symbol}, {a.to_summary()}" for a in dividend_announcements)
-                if dividend_announcements[0].ex_date:
-                    ex_dividend_date_str = dividend_announcements[0].ex_date
+                # A stock dividend's ex-date is not the date to buy by for cash.
+                ex_dividend_date_str = next(
+                    (a.ex_date for a in dividend_announcements if a.is_cash and a.ex_date), None
+                )
         except Exception as exc:
             logger.warning(
                 "PSE EDGE company dividend page fetch failed for %s: %s",
@@ -243,6 +245,7 @@ def fetch_dividend_info(symbol: str) -> DividendInfo:
                 net_income_trend=ni_trend,
                 revenue_trend=rev_trend,
                 dividend_announcements=announcements,
+                source_unavailable=True,
                 dividend_sustainability_note=(
                     "Market data source unavailable — yield and payout ratios could "
                     "not be computed this run. Declared dividends and audited income "
@@ -252,4 +255,4 @@ def fetch_dividend_info(symbol: str) -> DividendInfo:
 
     # No dividend data available from DragonFi
     logger.warning("DragonFi returned no dividend data for %s", symbol)
-    return DividendInfo(symbol=symbol, is_reit=is_reit)
+    return DividendInfo(symbol=symbol, is_reit=is_reit, source_unavailable=not profile)

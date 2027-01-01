@@ -16,7 +16,7 @@ from ph_stocks_advisor.data.clients.pse_edge import (
     fetch_pse_edge_ohlcv,
     fetch_suspension_info,
 )
-from ph_stocks_advisor.data.models import ControversyInfo, SuspensionInfo, normalize_symbol
+from ph_stocks_advisor.data.models import NO_NEWS_PREFIX, ControversyInfo, SuspensionInfo, normalize_symbol
 from ph_stocks_advisor.infra.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -65,6 +65,7 @@ def fetch_controversy_info(symbol: str) -> ControversyInfo:
     suspension = _fetch_suspension(symbol)
     spikes: list[str] = []
     risk_factors: list[str] = []
+    history_available = not hist.empty
 
     suspension_details = ""
     if suspension.is_suspended:
@@ -107,17 +108,18 @@ def fetch_controversy_info(symbol: str) -> ControversyInfo:
             source = item.get("source", "")
             if title:
                 headlines.append(f"[{source}] {title}" if source else title)
-        news_summary = "\n".join(headlines) if headlines else "No recent news found."
+        news_summary = "\n".join(headlines) if headlines else f"{NO_NEWS_PREFIX} found."
     else:
-        news_summary = "No recent news available from DragonFi."
+        news_summary = f"{NO_NEWS_PREFIX} available from DragonFi."
 
     if suspension.is_suspended and suspension_details:
         notice_line = f"[PSE EDGE Official Notice] {suspension_details}"
-        news_summary = notice_line if news_summary.startswith("No recent news") else f"{notice_line}\n{news_summary}"
+        news_summary = notice_line if news_summary.startswith(NO_NEWS_PREFIX) else f"{notice_line}\n{news_summary}"
 
     return ControversyInfo(
         symbol=symbol,
         sudden_spikes=spikes,
+        price_history_available=history_available,
         risk_factors=risk_factors,
         recent_news_summary=news_summary,
         is_suspended=suspension.is_suspended,

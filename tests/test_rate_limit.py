@@ -299,6 +299,46 @@ class TestAnalyseRateLimit:
         data = resp.get_json()
         assert "limit" in data["error"].lower()
 
+    def test_refused_request_never_holds_the_shared_lock(self, client, fake_redis):
+        """Another user arriving in that instant would "join" a task that is never dispatched."""
+        _seed_counter(fake_redis, "dev@localhost", 3)
+        claimed: list[str] = []
+        original_set = fake_redis.set
+
+        def _recording_set(key, *args, **kwargs):
+            claimed.append(key)
+            return original_set(key, *args, **kwargs)
+
+        with patch.object(fake_redis, "set", side_effect=_recording_set):
+            assert client.post("/analyse", data={"symbol": "EXTRA"}).status_code == 429
+        assert not [key for key in claimed if key.startswith("analysis:inflight:")]
+
+    def test_joining_a_running_analysis_is_free_even_over_quota(self, client, fake_redis):
+        _seed_counter(fake_redis, "dev@localhost", 3)
+        fake_redis.set("analysis:inflight:EXTRA", "their-task")
+        data = client.post("/analyse", data={"symbol": "EXTRA"}).get_json()
+        assert (data["status"], data["task_id"]) == ("joined", "their-task")
+
+    def test_losing_the_claim_race_gives_the_slot_back_and_joins(self, client, fake_redis):
+        def _someone_else_wins(r, scope, _task_id):
+            r.set(f"analysis:inflight:{scope}", "their-task")
+            return False
+
+        with (
+            patch("ph_stocks_advisor.web.analysis_routes.claim_base_inflight", side_effect=_someone_else_wins),
+            patch.object(_tasks_mod.analyse_stock, "apply_async") as dispatch,
+        ):
+            data = client.post("/analyse", data={"symbol": "ABC"}).get_json()
+        assert (data["status"], data["task_id"]) == ("joined", "their-task")
+        dispatch.assert_not_called()
+        assert _rl_mod.get_remaining(fake_redis, "dev@localhost", 3) == 3
+
+    def test_symbol_that_cannot_be_a_ticker_is_rejected(self, client):
+        for bad in ("A\x00B", "TEL; DROP", "X" * 21):
+            resp = client.post("/analyse", data={"symbol": bad})
+            assert resp.status_code == 400
+            assert "valid stock symbol" in resp.get_json()["error"]
+
     def test_submission_reserves_a_slot(self, client, fake_redis):
         """Dispatching a task atomically reserves a rate-limit slot."""
         task = MagicMock()

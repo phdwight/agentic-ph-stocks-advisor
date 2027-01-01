@@ -12,7 +12,13 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
-from ph_stocks_advisor.agents.specialists import EmptyAgentDataError, ValuationAgent
+from ph_stocks_advisor.agents.specialists import (
+    DividendAgent,
+    EmptyAgentDataError,
+    ValuationAgent,
+    _is_empty_controversy,
+    _is_empty_sentiment,
+)
 from ph_stocks_advisor.data.analysis.candlestick import analyse_candlesticks
 from ph_stocks_advisor.data.clients import dragonfi, pse_edge
 from ph_stocks_advisor.data.clients.pse_edge_company_dividends import _common_share_rows
@@ -256,3 +262,99 @@ def test_fx_rate_carries_its_own_date():
         info = sentiment.fetch_sentiment_info("X")
     assert "30 Jun 2026" in info.peso_usd_rate
     assert "1 Jan 2026" not in info.peso_usd_rate
+
+
+# -- Outages must not look like answers ---------------------------------------
+
+
+def test_unreachable_source_is_flagged_so_no_dividends_is_not_claimed():
+    with (
+        patch.object(dividend, "fetch_stock_profile", return_value={}),
+        patch.object(dividend, "fetch_company_dividend_announcements", return_value=[]),
+        patch("ph_stocks_advisor.data.clients.pse_edge.fetch_annual_financials", return_value=None),
+        patch("ph_stocks_advisor.data.clients.pse_edge.is_reit_from_edge", return_value=None),
+    ):
+        down = dividend.fetch_dividend_info("X")
+    assert DividendAgent(MagicMock())._empty_means_outage(down) is True
+    with patch.object(dividend, "fetch_stock_profile", return_value={"price": 10.0, "dividendYield": 0}):
+        pays_none = dividend.fetch_dividend_info("X")
+    assert DividendAgent(MagicMock())._empty_means_outage(pays_none) is False
+
+
+def test_controversy_with_nothing_checked_is_a_gap_not_a_clean_record():
+    with (
+        patch.object(controversy, "fetch_pse_edge_ohlcv", return_value=pd.DataFrame()),
+        patch.object(controversy, "_fetch_suspension", return_value=OPEN),
+        patch.object(controversy, "fetch_stock_news", return_value=[]),
+    ):
+        nothing = controversy.fetch_controversy_info("X")
+    assert _is_empty_controversy(nothing)
+    with (
+        patch.object(controversy, "fetch_pse_edge_ohlcv", return_value=pd.DataFrame()),
+        patch.object(controversy, "_fetch_suspension", return_value=OPEN),
+        patch.object(controversy, "fetch_stock_news", return_value=[{"title": "Probe opened"}]),
+    ):
+        news_only = controversy.fetch_controversy_info("X")
+    assert not _is_empty_controversy(news_only)
+
+
+def test_sentiment_without_any_source_is_a_gap():
+    with (
+        patch.object(sentiment, "_fetch_profile_context", return_value=("Property", True)),
+        patch.object(sentiment, "_fetch_global_events_news", return_value=""),
+        patch.object(sentiment, "_fetch_official_bsp_rates", return_value=BSPKeyRates()),
+        patch.object(sentiment, "_fetch_bsp_rate", return_value=""),
+    ):
+        info = sentiment.fetch_sentiment_info("X")
+    assert _is_empty_sentiment(info)
+    assert not _is_empty_sentiment(info.model_copy(update={"bsp_rate": "Target RRP Rate: 4.50%"}))
+
+
+# -- Drawdown -----------------------------------------------------------------
+
+
+def test_drawdown_is_described_by_its_own_peak_and_trough():
+    """In an uptrend with a pullback the year's low comes before the high."""
+    with (
+        patch.object(movement, "fetch_pse_edge_ohlcv", return_value=_history([10, 12, 16, 20, 17, 18])),
+        patch.object(movement, "fetch_stock_profile", return_value={}),
+        patch.object(movement, "fetch_tradingview_snapshot", return_value={}),
+        patch.object(movement, "_fetch_suspension", return_value=OPEN),
+    ):
+        moved = movement.fetch_price_movement("X")
+    assert moved.max_drawdown_pct == -15.0
+    assert (moved.drawdown_peak_price, moved.drawdown_trough_price) == (20, 17)
+    assert (moved.drawdown_peak_date, moved.drawdown_trough_date) == ("2026-01-08", "2026-01-09")
+    assert (moved.max_price, moved.min_price) == (20, 10)
+
+
+# -- Stock dividends ----------------------------------------------------------
+
+
+def test_stock_dividend_is_not_presented_as_cash():
+    stock = DividendAnnouncement(dividend_type="Stock", dividend_rate="25%", ex_date="Dec 10, 2026", payment_date="y")
+    cash = DividendAnnouncement(dividend_type="Cash", dividend_rate="Php0.62", ex_date="Nov 3, 2026", payment_date="y")
+    with (
+        patch.object(dividend, "fetch_stock_profile", return_value={"dividendYield": 5.0, "price": 10.0}),
+        patch.object(dividend, "fetch_annual_income_trends", return_value={}),
+        patch.object(dividend, "fetch_annual_cashflow_trends", return_value={}),
+        patch.object(dividend, "fetch_company_dividend_announcements", return_value=[stock, cash]),
+    ):
+        info = dividend.fetch_dividend_info("X")
+    assert info.ex_dividend_date == "Nov 3, 2026"
+    assert "25%/share (Stock dividend" in info.recent_declared_dividends
+    assert "Php0.62/share, ex-date" in info.recent_declared_dividends
+
+
+# -- Valuation inputs ----------------------------------------------------------
+
+
+def test_reit_valuation_receives_the_dividend_it_is_told_to_use():
+    ratios = {"annualValuation": {"priceToEarnings": {"Current": 10}, "priceToBook": {"Current": 1}}}
+    with (
+        patch.object(valuation, "fetch_stock_profile", return_value={"price": 40.0, "dividendYield": 5.5}),
+        patch.object(valuation, "fetch_security_valuation", return_value=ratios),
+    ):
+        fair = valuation.fetch_fair_value("X")
+    assert fair.dividend_yield == pytest.approx(0.055)
+    assert fair.annual_dividend_per_share == pytest.approx(2.2)
