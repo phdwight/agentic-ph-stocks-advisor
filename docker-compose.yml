@@ -226,7 +226,7 @@ services:
     volumes:
       - ./output:/app/output
     entrypoint: ["celery"]
-    command: ["-A", "ph_stocks_advisor.web.celery_app:celery_app", "worker", "--loglevel=${LOG_LEVEL:-info}", "--concurrency=${CELERY_CONCURRENCY:-4}", "--pool=prefork"]
+    command: ["-A", "ph_stocks_advisor.web.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=${CELERY_CONCURRENCY:-4}", "--pool=prefork"]
 
   # ── PH Stocks Advisor CLI (one-shot analysis) ─────────────────────────────
   # Behind a profile so a plain `docker compose up` does not run (and pay for)

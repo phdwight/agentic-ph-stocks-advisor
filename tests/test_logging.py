@@ -153,3 +153,20 @@ def test_celery_setup_logging_handler_prevents_duplicate_emission() -> None:
     logging.getLogger("ph_stocks_advisor.task.demo").info("starting analysis for SM")
     output = buf.getvalue()
     assert output.count("starting analysis for SM") == 1
+
+
+@pytest.mark.parametrize(
+    ("env_level", "celery_flag", "expected"),
+    [
+        ("DEBUG", logging.INFO, logging.DEBUG),  # LOG_LEVEL governs the worker too
+        ("WARN", logging.INFO, logging.WARNING),  # read as leniently as everywhere else
+        ("", logging.ERROR, logging.ERROR),  # unset: Celery's --loglevel applies
+    ],
+)
+def test_worker_log_level_follows_log_level_env(monkeypatch, env_level, celery_flag, expected) -> None:
+    from ph_stocks_advisor.web.celery_app import _configure_celery_logging
+
+    monkeypatch.setenv("LOG_LEVEL", env_level)
+    _configure_celery_logging(loglevel=celery_flag)
+    assert logging.getLogger().level == expected
+    assert logging.getLogger("ph_stocks_advisor").level == expected

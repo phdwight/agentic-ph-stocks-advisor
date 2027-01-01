@@ -57,9 +57,11 @@ class _FakeRedis:
         self.get_calls.append(key)
         return self.store.get(key)
 
-    def set(self, name: str, value: str | bytes, *, ex: int | None = None, get: bool = False):
+    def set(self, name: str, value: str | bytes, *, ex: int | None = None, get: bool = False, nx: bool = False):
         self._check_fail()
         prev = self.store.get(name)
+        if nx and prev is not None:
+            return None
         self.store[name] = value
         if ex is not None:
             self.ttls[name] = ex
@@ -615,6 +617,36 @@ def test_account_record_written_by_the_same_kind_of_session_never_evicts(auth_ap
         stale = {"token": "older-token", "sid": None, "store_id": None, "key": primary}
         session_guard._swap_active_record(account, stale)
     assert device.get("/auth/passkey/list").status_code == 200
+    # … and the stale record is brought back in step with the live session.
+    with device.session_transaction() as sess:
+        live_token = sess[session_guard.SESSION_TOKEN_KEY]
+    with auth_app.test_request_context():
+        repaired = session_guard._read_active_record(account, None, 0.0)
+    assert repaired is not None
+    assert repaired["token"] == live_token
+
+
+def test_account_record_lives_as_long_as_the_session(auth_app, mail, monkeypatch):
+    """If it expired first, a later passkey sign-in could not find (and evict) this session."""
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr("ph_stocks_advisor.web.session_guard.get_redis", lambda: fake_redis)
+    monkeypatch.setattr("ph_stocks_advisor.web.session_guard.get_redis_raw", lambda: fake_redis)
+    monkeypatch.setattr("ph_stocks_advisor.web.passkey.get_redis", lambda: fake_redis)
+    _attach_redis_sessions(auth_app, fake_redis, use_signer=False)
+
+    device = auth_app.test_client()
+    _sign_in_via_email_otp(device, mail, "longlived@example.com")
+    records = [key for key in fake_redis.store if key.startswith("auth:active_session:")]
+    account = next(key for key in records if ":oid:" in key)
+    assert len(records) == 2
+
+    fake_redis.expire_calls.clear()
+    assert device.get("/auth/passkey/list").status_code == 200
+    assert {key for key, _ttl in fake_redis.expire_calls} >= set(records)  # both slide together
+
+    fake_redis.delete(account)  # expired, or a session from before the record existed
+    assert device.get("/auth/passkey/list").status_code == 200
+    assert account in fake_redis.store
 
 
 def test_session_evicted_by_another_sign_in_method_does_not_come_back(auth_app, monkeypatch):

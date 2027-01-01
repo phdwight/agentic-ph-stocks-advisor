@@ -117,7 +117,7 @@ MCP_PORT=5184 ph-advisor-mcp &               # the data server every analysis ne
 ph-advisor TEL
 ```
 
-The web UI additionally needs Redis and a worker: `celery -A ph_stocks_advisor.web.celery_app:celery_app worker`, then `ph-advisor-web`.
+The web UI additionally needs Redis and a worker: `celery -A ph_stocks_advisor.web.celery_app:celery_app worker --loglevel=info`, then `ph-advisor-web`.
 
 <details>
 <summary><b>Optional: OpenTelemetry observability stack</b></summary>
@@ -360,7 +360,7 @@ LLM specs are `[provider:]tier` (provider ∈ `openai`|`anthropic`, tier ∈ `la
 | `MCP_HOST_PORT` | No | `5184` | Host port mapped to the MCP container (Docker Compose only) |
 | `MCP_CONNECT_TIMEOUT` | No | `60` | Seconds to wait for the MCP session to initialise |
 | `MCP_REQUEST_TIMEOUT` | No | `60` | Seconds to wait for a single MCP tool response |
-| `LOG_LEVEL` | No | `INFO` | Root log level for the CLI, web, worker and MCP processes (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
+| `LOG_LEVEL` | No | `INFO` | Root log level for the CLI, web, worker and MCP processes (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). When set, it overrides the worker's `--loglevel` flag |
 | `WEB_PORT` | No | `5180` | Host port for the Flask web UI (Docker Compose only) |
 | `ADMIN_PORT` | No | `5181` | Host port for the Adminer database UI (Docker Compose only; log in with the Postgres credentials) |
 | `ENTRA_CLIENT_ID` | No | — | Microsoft Entra ID application (client) ID (enables login) |

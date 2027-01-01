@@ -478,20 +478,52 @@ def is_session_active(
     # this same primary key says nothing the primary record has not already
     # said (it may simply be older, e.g. written before a rollback) — so only
     # a different token from a differently-keyed session evicts.
+    #
+    # The record is kept alive with the session (and re-created when it has
+    # expired or predates this scheme): a later sign-in by the other method
+    # finds this session through it, and must be able to for as long as the
+    # session itself lasts.
     account_key = _account_key(user, user_key)
-    if result and account_key:
+    if result and account_key and active is not None:
         other = _read_active_record(account_key, redis_client, now)
-        if other is not None and other.get("key") != user_key:
-            result = hmac.compare_digest(token or "", other.get("token") or "")
-            if result and redis_client is not None:
+        if other is None:
+            _store_account_record(account_key, {**active, "key": user_key}, redis_client, ttl, now)
+        elif hmac.compare_digest(token or "", other.get("token") or ""):
+            if redis_client is not None:
                 with contextlib.suppress(Exception):
                     redis_client.expire(f"{_ACTIVE_SESSION_PREFIX}{account_key}", ttl)
+        elif other.get("key") != user_key:
+            result = False
+        else:
+            # Same kind of session, older token: the primary record is the
+            # authority, so bring this one back in step with it.
+            _store_account_record(account_key, {**active, "key": user_key}, redis_client, ttl, now, replace=True)
 
     if use_request_cache and has_request_context():
         g._active_session_cache_key = cache_key
         g._active_session_cache_val = result
 
     return result
+
+
+def _store_account_record(
+    account_key: str,
+    record: dict[str, str | None],
+    redis_client: Any,
+    ttl: int,
+    now: float,
+    *,
+    replace: bool = False,
+) -> None:
+    """Put a missing account-id record back (unless another sign-in has just
+    written one), or with *replace* overwrite a stale one."""
+    if redis_client is not None:
+        with contextlib.suppress(Exception):
+            redis_client.set(f"{_ACTIVE_SESSION_PREFIX}{account_key}", json.dumps(record), nx=not replace, ex=ttl)
+        return
+    with _STORE_LOCK:
+        if replace or account_key not in _ACTIVE_SESSIONS:
+            _ACTIVE_SESSIONS[account_key] = (record, now + ttl)
 
 
 def _read_active_record(user_key: str, redis_client: Any, now: float) -> dict[str, str | None] | None:

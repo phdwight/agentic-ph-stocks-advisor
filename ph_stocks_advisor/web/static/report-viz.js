@@ -337,7 +337,9 @@ function buildMonthTicks(n, endDateStr, plotWidth) {
     const m = dateAt(frac);
     ticks.push({
       pct: frac * 100,
-      text: fmt(m, k === 0 || k === count - 1 || m.getMonth() === 0),
+      // The year only on the two ends: a mid-axis "Jan '26" next to an end
+      // label is wider than the gap between them.
+      text: fmt(m, k === 0 || k === count - 1),
     });
   }
   return ticks;
